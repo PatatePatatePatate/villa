@@ -1,0 +1,218 @@
+#include "CornerChart.hpp"
+#include "CornerBlend.hpp"
+#include "CornerGrid.hpp"
+#include "CornerPhase.hpp"
+#include "CornerStitch.hpp"
+#include "GuidePatchSections.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace vc::snap::chart_detail {
+namespace {
+
+struct Estimate {
+    std::vector<float> xyz;
+    std::vector<float> depth;
+};
+
+// Each cell needs its own bilinear rays. Cropping a global stack would
+// silently sample a different region and remove independent seam evidence.
+JoinResult joinCells(Anchors guides, const Chart& chart, const Volume& m7, bool sparse)
+{
+    const int nr = chart.guideRows, nc = chart.guideCols;
+    std::vector<float> cells;
+    cells.reserve((nr - 1) * (nc - 1) * 81 * 81 * 3);
+    for (int r = 0; r + 1 < nr; ++r) {
+        for (int c = 0; c + 1 < nc; ++c) {
+            const int i = r * nc + c;
+            const CornerCoordinates corners{guides[i], guides[i+1], guides[i+nc], guides[i+nc+1]};
+            const auto cell = guidePatch(corners, 2, 2, {});
+            const auto stack = sampleM7(cell, m7, sparse);
+            const auto xyz = displace(cell, fitCornerPhase(81, 81, stack));
+            checkGuides(cell, corners, xyz);
+            cells.insert(cells.end(), xyz.begin(), xyz.end());
+        }
+    }
+    return joinGuideCells(nr, nc, cells);
+}
+
+Estimate blend(Anchors guides, const Chart& chart, const Estimate& global,
+               const Estimate& guarded, const Estimate& joint)
+{
+    // Reconstruct the unrounded frame only here. Registration uses
+    // sub-voxel distances between charts at large native coordinates.
+    std::vector<double> x(chart.xyz.size()), n(chart.xyz.size());
+    guide_detail::sample<true, double>(chart.guideRows, chart.guideCols, guides, x, n);
+    Estimate out;
+    out.depth = blendGuidePatch(chart.rows, chart.cols, x, n, global.xyz, guarded.xyz, joint.depth);
+    out.xyz.resize(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+        out.xyz[i] = static_cast<float>(x[i] + n[i] * out.depth[i / 3]);
+    return out;
+}
+
+// Joined cells can move tangentially. Measure M7 at the actual XYZ
+// positions, not at projections onto the natural chart. Project only
+// to select the excursion and steep-step sections in the viewer.
+Report joinedReport(Estimate& joined, const Chart& chart, const Volume& m7, bool sparse, double cosine)
+{
+    const int h = chart.rows, w = chart.cols;
+    const Chart placed{h, w, joined.xyz, chart.normals, chart.guideRows, chart.guideCols, true};
+    const auto samples = sampleM7(placed, m7, sparse, true);
+    std::vector<double> signal(samples.begin(), samples.end());
+    joined.depth.resize(h * w);
+    double maxSlip = 0;
+    for (int i = 0; i < h * w; ++i) {
+        guide_detail::Point delta, normal;
+        for (int a = 0; a < 3; ++a) {
+            const int k = 3 * i + a;
+            delta[a] = double(joined.xyz[k]) - chart.xyz[k];
+            normal[a] = chart.normals[k];
+        }
+        const double depth = guide_detail::dot(delta, normal) / guide_detail::length(normal);
+        joined.depth[i] = static_cast<float>(depth);
+        maxSlip = std::max(maxSlip, guide_detail::tangentialMotion(delta, normal));
+    }
+    const double support = double(std::count_if(samples.begin(), samples.end(),
+                                               [](float s) { return s >= .2f; })) / (h * w);
+    std::vector<std::string> flags;
+    if (cosine < .35) flags.emplace_back("steep local faces");
+    if (support < .70) flags.emplace_back("weak M7 support");
+    return {weakCornerCell(h, w, signal), std::move(flags),
+            {{"m7_support", support}, {"min_face_cosine", cosine},
+             {"max_tangential_displacement", maxSlip}}};
+}
+
+void describeJoin(Report& report, const JoinResult& join)
+{
+    const auto selected = join.selected();
+    report.metrics["cell_join"] = {
+        {"choice", join.fallback ? "average" : "guarded"},
+        {"fallback_reasons", join.fallbackReasons},
+        {"isolated_replacements", join.isolatedReplacements},
+        {"pitch_limits", join.pitchLimits},
+        {"flagged_primary", selected.flaggedPrimary},
+        {"flagged_other", selected.flaggedOther},
+        {"band_over_10_degrees", selected.bandOver10}};
+    if (join.fallback)
+        report.flags.emplace_back("using the average fallback for the cell join");
+}
+
+// Disagreement is the spread of stored XYZ positions at a common vertex,
+// before any rounding to CT slice planes. Use the same rule for two or four.
+int spread(std::span<const section::GuideView> views, int cols, nlohmann::json& fit)
+{
+    const int count = static_cast<int>(views.front().xyz.size() / 3);
+    double sum = 0, peak = 0;
+    int index = 0;
+    for (int i = 0; i < count; ++i) {
+        double largest = 0;
+        for (std::size_t j = 0; j < views.size(); ++j) {
+            for (std::size_t k = j + 1; k < views.size(); ++k) {
+                double d2 = 0;
+                for (int a = 0; a < 3; ++a) {
+                    const double d = double(views[j].xyz[3*i+a]) - views[k].xyz[3*i+a];
+                    d2 += d*d;
+                }
+                largest = std::max(largest, d2);
+            }
+        }
+        const double value = std::sqrt(largest);
+        sum += value;
+        if (value > peak) {
+            index = i;
+            peak = value;
+        }
+    }
+    fit["mean_guide_disagreement"] = sum / count;
+    fit["max_guide_disagreement"] = peak;
+    fit["guide_disagreement_cell"] = {index / cols, index % cols};
+    return peak > 0 ? index : -1;
+}
+
+} // namespace
+
+vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
+    const Volume& m7, const CornerOptions& options, CornerInspection* inspection, const Volume* ct)
+{
+    using enum GuideFit;
+    const int h = chart.rows, w = chart.cols;
+    const auto selected = options.guideFit;
+    const bool paired = options.compareGuides;
+    const bool cells = selected == Guarded || selected == Blend;
+    const bool wantBlend = selected == Blend || (cells && paired);
+    std::array<Estimate, 4> estimates;
+    const auto get = [&](GuideFit mode) -> Estimate& {
+        return estimates.at(static_cast<std::size_t>(mode));
+    };
+    auto& saved = get(selected);
+    JoinResult join;
+    if (cells) {
+        join = joinCells(guides, chart, m7, options.allowSparse);
+        get(Guarded).xyz = std::move(join.xyz);
+        checkGuides(chart, guides, get(Guarded).xyz);
+    }
+
+    Report report;
+    if (selected != Guarded || paired) {
+        const auto stack = sampleM7(chart, m7, options.allowSparse);
+        const auto solve = [&](GuideFit mode, std::vector<float> z) {
+            auto& out = get(mode);
+            out.xyz = displace(chart, z);
+            out.depth = std::move(z);
+        };
+        if (selected == Global || paired || wantBlend) solve(Global, fitWidePhase(h, w, stack));
+        if (selected == Joint || paired || wantBlend) solve(Joint, fitWidePathPhase(h, w, stack));
+        if (wantBlend) get(Blend) = blend(guides, chart, get(Global), get(Guarded), get(Joint));
+        if (selected != Guarded)
+            report = normalReport(chart, stack, saved.depth, checkFaces(chart, saved.xyz));
+    }
+    checkGuides(chart, guides, saved.xyz);
+    if (selected == Guarded)
+        report = joinedReport(saved, chart, m7, options.allowSparse, checkFaces(chart, saved.xyz));
+    if (cells) describeJoin(report, join);
+
+    struct Label { const char* name; const char* option; const char* method; };
+    const auto label = [](GuideFit mode) -> Label {
+        switch (mode) {
+            case Global: return {"Global", "global", "guide-patch-phase-v1"};
+            case Joint: return {"Joint", "joint", "guide-patch-joint-v1"};
+            case Guarded: return {"Guarded", "guarded", "guide-patch-guarded-v1"};
+            case Blend: return {"Blend", "blend", "guide-patch-blend-v1"};
+        }
+        throw std::invalid_argument("unknown guide fit");
+    };
+    if (selected != Global || paired) report.metrics["guide_fit"] = label(selected).option;
+    if (inspection) {
+        // Order never changes which estimate is written or the CT grid.
+        // All views must be valid even when only one mesh is exported.
+        std::vector<section::GuideView> views{{label(selected).name, saved.xyz}};
+        int peak = -1;
+        if (paired) {
+            for (auto mode : {Global, Joint, Guarded, Blend}) {
+                if (mode == selected || (!cells && (mode == Guarded || mode == Blend))) continue;
+                const auto& xyz = get(mode).xyz;
+                checkGuides(chart, guides, xyz);
+                checkFaces(chart, xyz);
+                views.push_back({label(mode).name, xyz});
+            }
+            peak = spread(views, w, report.metrics);
+            if (cells) {
+                for (const auto& view : views) report.metrics["compared_guides"].push_back(view.name);
+            }
+        }
+        CornerInspection review;
+        review.sections = section::reviewGuidePatch(*ct, h, w, views, options.sectionAt,
+                                                    saved.depth, report.weakCell, peak);
+        *inspection = std::move(review);
+    }
+    auto meta = metadata(options, chart, label(selected).method, std::move(report));
+    return vcr::tifxyz::Surface(h, w, std::move(saved.xyz), {}, std::move(meta));
+}
+
+} // namespace vc::snap::chart_detail

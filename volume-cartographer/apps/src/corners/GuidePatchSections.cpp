@@ -7,7 +7,6 @@
 #include <boost/archive/iterators/transform_width.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>

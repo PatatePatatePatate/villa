@@ -3,7 +3,7 @@
 #include "CornerEdits.hpp"
 #include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
-#include "CornerReview.hpp"
+#include "CornerChart.hpp"
 #include "CornerSections.hpp"
 #include "GuidePatchSections.hpp"
 
@@ -23,11 +23,7 @@
 #include <vector>
 
 namespace vc::snap {
-namespace {
-
-constexpr int radius = 44;
-constexpr int layers = 2 * radius + 1;
-constexpr int pitch = 2;
+namespace chart_detail {
 
 cv::Vec3d point(const std::vector<float>& data, int index)
 {
@@ -42,13 +38,6 @@ int samples(double a, double b, std::optional<int> requested)
     }
     return static_cast<int>(n);
 }
-
-struct Chart {
-    int rows, cols;
-    std::vector<float> xyz, normals;
-    int guideRows = 2, guideCols = 2;
-    bool wide = false;
-};
 
 Chart scaffold(const CornerCoordinates& corners, const CornerOptions& options)
 {
@@ -138,14 +127,15 @@ Chart guidePatch(std::span<const std::array<double, 3>> guides, int nr, int nc,
 // Zarr legitimately represents an absent chunk by fill. For a local subset
 // that can also mean an incomplete download. Require the whole bounding
 // box of the trilinear footprint unless the user declares intentional sparsity.
-section::Box checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool allowSparse, const char* channel)
+section::Box checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool allowSparse, const char* channel,
+                          int halfSpan = radius)
 {
     section::Box box;
     std::array<std::int64_t, 3> lo{}, hi{};
     for (int d = 0; d < 3; ++d) {
         double lower = std::numeric_limits<double>::infinity(), upper = -lower;
         for (int i = 2 - d; i < static_cast<int>(chart.xyz.size()); i += 3) {
-            const double step = radius * std::abs(double(chart.normals[i]));
+            const double step = halfSpan * std::abs(double(chart.normals[i]));
             lower = std::min(lower, chart.xyz[i] - step);
             upper = std::max(upper, chart.xyz[i] + step);
         }
@@ -170,31 +160,35 @@ section::Box checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volu
     return box;
 }
 
-std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& volume, const char* channel)
+std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& volume, const char* channel,
+                            int halfSpan = radius)
 {
+    const int depth = 2 * halfSpan + 1;
     vcr::grid::Request request;
     request.levels = {vcr::zarr::gridLevel(volume)};
     request.reportInside = true;
-    request.offsets.resize(layers);
-    for (int k = 0; k < layers; ++k) request.offsets[k] = static_cast<float>(k - radius);
+    request.offsets.resize(depth);
+    for (int k = 0; k < depth; ++k) request.offsets[k] = static_cast<float>(k - halfSpan);
     const vcr::grid::Points grid{chart.xyz.data(), chart.normals.data(), chart.cols, chart.rows};
     return section::checkedSamples(vcr::grid::sample(grid, request), volume, channel,
-                                   chart.rows * chart.cols, layers);
+                                   chart.rows * chart.cols, depth);
 }
 
 // A curved patch can cross a long diagonal of a volume. Checking the whole
 // cuboid would demand chunks far away from any sampled point. Bound the
 // checked footprint and vc_reader scratch by a local 20 x 20 tile. Retain
 // the common chart normals across these boundaries.
-std::vector<float> sampleM7(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool allowSparse)
+std::vector<float> sampleM7(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool allowSparse, bool centerOnly)
 {
+    const int span = centerOnly ? 0 : radius;
+    const int depth = 2 * span + 1;
     if (!chart.wide) {
-        checkSupport(chart, m7, allowSparse, "M7");
-        return profiles(chart, m7, "M7");
+        checkSupport(chart, m7, allowSparse, "M7", span);
+        return profiles(chart, m7, "M7", span);
     }
 
     constexpr int stride = 20;
-    std::vector<float> stack(chart.rows * chart.cols * layers);
+    std::vector<float> stack(chart.rows * chart.cols * depth);
     Chart tile{};
     for (int r = 0; r < chart.rows; r += stride) {
         tile.rows = std::min(stride, chart.rows - r);
@@ -208,12 +202,12 @@ std::vector<float> sampleM7(const Chart& chart, const vcr::zarr::OpenedArray& m7
                 std::copy_n(chart.xyz.data() + src, 3 * tile.cols, tile.xyz.data() + dest);
                 std::copy_n(chart.normals.data() + src, 3 * tile.cols, tile.normals.data() + dest);
             }
-            checkSupport(tile, m7, allowSparse, "M7");
-            const auto part = profiles(tile, m7, "M7");
+            checkSupport(tile, m7, allowSparse, "M7", span);
+            const auto part = profiles(tile, m7, "M7", span);
             for (int i = 0; i < tile.rows; ++i) {
-                const int src = layers * i * tile.cols;
-                const int dest = layers * ((r + i) * chart.cols + c);
-                std::copy_n(part.data() + src, layers * tile.cols, stack.data() + dest);
+                const int src = depth * i * tile.cols;
+                const int dest = depth * ((r + i) * chart.cols + c);
+                std::copy_n(part.data() + src, depth * tile.cols, stack.data() + dest);
             }
         }
     }
@@ -246,7 +240,85 @@ double checkFaces(const Chart& chart, const std::vector<float>& xyz)
     return worst;
 }
 
-} // namespace
+std::vector<float> displace(const Chart& chart, std::span<const float> offsets)
+{
+    if (offsets.size() != std::size_t(chart.rows * chart.cols))
+        throw std::invalid_argument("wrong chart displacement size");
+    auto xyz = chart.xyz;
+    for (int i = 0; i < chart.rows * chart.cols; ++i) {
+        const float dz = offsets[i];
+        if (!(std::abs(dz) <= radius - 2)) throw std::runtime_error("invalid normal offset");
+        for (int a = 0; a < 3; ++a) xyz[3*i+a] += dz * chart.normals[3*i+a];
+    }
+    return xyz;
+}
+
+void checkGuides(const Chart& chart, Anchors anchors, const std::vector<float>& xyz)
+{
+    const int h = chart.rows, w = chart.cols;
+    const int nr = chart.guideRows, nc = chart.guideCols;
+    if (anchors.size() != std::size_t(nr * nc) || xyz.size() != chart.xyz.size())
+        throw std::invalid_argument("wrong number of guides or vertices");
+    for (int j = 0; j < nr * nc; ++j) {
+        const int row = (j / nc) * (h - 1) / (nr - 1);
+        const int col = (j % nc) * (w - 1) / (nc - 1);
+        for (int a = 0; a < 3; ++a)
+            if (xyz[3 * (row * w + col) + a] != static_cast<float>(anchors[j][a]))
+                throw std::runtime_error("a locked guide moved");
+    }
+}
+
+Report normalReport(const Chart& chart, std::span<const float> stack,
+                    std::span<const float> offsets, double cosine)
+{
+    const int h = chart.rows, w = chart.cols;
+    const auto diagnostics = cornerReview(h, w, stack, offsets);
+    int hits = 0, atLimit = 0;
+    float maxStep = 0;
+    for (int i = 0; i < h * w; ++i) {
+        const float dz = offsets[i];
+        const int k = static_cast<int>(std::floor(dz)) + radius;
+        const float signal = std::lerp(stack[i * layers + k], stack[i * layers + k + 1], dz + radius - k);
+        hits += signal >= 0.2f;
+        atLimit += std::abs(dz) >= radius - 2.01f;
+        if (i % w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - 1]));
+        if (i >= w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - w]));
+    }
+    const double support = double(hits) / (h * w);
+    std::vector<std::string> flags;
+    if (cosine < .35) flags.emplace_back("steep local faces");
+    if (support < .70) flags.emplace_back("weak M7 support");
+    if (atLimit) flags.emplace_back("normal search limit reached");
+    if (maxStep > 3.5f) flags.emplace_back("large adjacent changes in depth");
+    return {diagnostics.weakCell, std::move(flags),
+            {{"m7_support", support}, {"min_face_cosine", cosine},
+             {"review_priority", diagnostics.priority}, {"mean_support_gap", diagnostics.gap},
+             {"rms_neighbor_offset_step", diagnostics.rms}, {"max_neighbor_offset_step", maxStep},
+             {"at_search_limit", atLimit}}};
+}
+
+vcr::tifxyz::Metadata metadata(const CornerOptions& options, const Chart& chart,
+                              std::string method, Report report)
+{
+    auto& fit = report.metrics;
+    fit["rows"] = chart.rows;
+    fit["cols"] = chart.cols;
+    fit["allow_sparse"] = options.allowSparse;
+    fit["flags"] = std::move(report.flags);
+    fit["weak_support_cell"] = report.weakCell;
+    if (chart.wide || chart.guideRows != 2 || chart.guideCols != 2)
+        fit["guide_grid"] = {chart.guideRows, chart.guideCols};
+    vcr::tifxyz::Metadata meta;
+    meta.scale = {1.0 / pitch, 1.0 / pitch};
+    meta.extra = {{"volume_uuid", options.volumeUuid}, {"scale_factor", 1},
+                  {"review_status", "unreviewed"}, {"method", std::move(method)},
+                  {"corner_fit", std::move(fit)}};
+    return meta;
+}
+
+} // namespace chart_detail
+
+using namespace chart_detail;
 
 CornerVolume openCornerVolume(
     const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference,
@@ -375,10 +447,11 @@ vcr::tifxyz::Surface fitSurface(
     const int h = chart.rows, w = chart.cols;
     if (chart.wide) {
         if (options.pathConsensus || options.comparePaths || options.editable)
-            throw std::invalid_argument("a guide patch requires a global phase fit");
+            throw std::invalid_argument("a guide patch cannot use corner paths or edits");
         if ((inspection || options.compareGuides) && !options.sections)
             throw std::invalid_argument("a guide patch review requires CT sections");
-        if (options.guideFit != GuideFit::Global && options.guideFit != GuideFit::Joint)
+        if (options.guideFit != GuideFit::Global && options.guideFit != GuideFit::Joint &&
+            options.guideFit != GuideFit::Guarded && options.guideFit != GuideFit::Blend)
             throw std::invalid_argument("unknown guide fit");
     } else if (options.guideFit != GuideFit::Global || options.compareGuides) {
         throw std::invalid_argument("guide fit selection requires a rectangular guide patch");
@@ -406,21 +479,20 @@ vcr::tifxyz::Surface fitSurface(
             throw std::invalid_argument(four ? "path fitting requires --rows 81 --cols 81 for four points"
                                                : "path fitting requires a 161 x 161 nine-guide chart");
     }
+    if (chart.wide) return fitPatch(anchors, chart, m7, options, inspection, ct);
     const auto stack = sampleM7(chart, m7, options.allowSparse);
     const auto solve = [&](bool paths) {
-        if (chart.wide) return paths ? fitWidePathPhase(h, w, stack) : fitWidePhase(h, w, stack);
         if (paths) return fitPathPhase(h, w, stack);
         return four ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     };
-    const bool joint = options.guideFit == GuideFit::Joint;
-    const auto original = solve(chart.wide ? joint : options.pathConsensus);
+    const auto original = solve(options.pathConsensus);
     const auto request = options.corrections ? edit::read(*options.corrections) : edit::Request{options.assisted, {}};
     if (request.assisted && !options.assisted)
         throw std::invalid_argument("use --assisted with this set of noisy measurements");
     // Match the exact input available to the offline inspector. The phase
     // estimate and the support diagnostics still use full-precision samples.
     std::vector<std::uint8_t> displayed;
-    if (inspection && !chart.wide) displayed = section::displayBytes(stack);
+    if (inspection) displayed = section::displayBytes(stack);
     const bool edited = !request.clicks.empty();
     AssistedResult correction;
     if (edited) {
@@ -428,50 +500,20 @@ vcr::tifxyz::Surface fitSurface(
         else correction.offsets = applyDepthClicks(original, request.clicks);
     }
     const auto& offsets = edited ? correction.offsets : original;
-    std::vector<float> xyz = chart.xyz;
-    int hits = 0, atLimit = 0;
-    float maxStep = 0;
-    for (int i = 0; i < h * w; ++i) {
-        const float dz = offsets[i];
-        if (!(std::abs(dz) <= radius - 2)) throw std::runtime_error("invalid normal offset");
-        const int k = static_cast<int>(std::floor(dz)) + radius;
-        const float signal = std::lerp(stack[i * layers + k], stack[i * layers + k + 1], dz + radius - k);
-        hits += signal >= 0.2f;
-        atLimit += std::abs(dz) >= radius - 2.01f;
-        if (i % w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - 1]));
-        if (i >= w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - w]));
-        for (int a = 0; a < 3; ++a) xyz[3*i+a] += dz * chart.normals[3*i+a];
-    }
-    const int nr = chart.guideRows, nc = chart.guideCols;
-    for (int j = 0; j < nr * nc; ++j) {
-        const int row = (j / nc) * (h - 1) / (nr - 1);
-        const int col = (j % nc) * (w - 1) / (nc - 1);
-        for (int a = 0; a < 3; ++a)
-            if (xyz[3 * (row * w + col) + a] != static_cast<float>(anchors[j][a]))
-                throw std::runtime_error("a locked guide moved");
-    }
-    const double cosine = checkFaces(chart, xyz);
-    const double support = double(hits) / (h * w);
-    std::vector<std::string> flags;
-    if (cosine < .35) flags.emplace_back("steep local faces");
-    if (support < .70) flags.emplace_back("weak M7 support");
-    if (atLimit) flags.emplace_back("normal search limit reached");
-    if (maxStep > 3.5f) flags.emplace_back("large adjacent changes in depth");
+    auto xyz = displace(chart, offsets);
+    checkGuides(chart, anchors, xyz);
+    auto report = normalReport(chart, stack, offsets, checkFaces(chart, xyz));
+    auto& flags = report.flags;
     double totalDifference = 0;
     double maxDifference = 0;
     int peak = 0;
-    // Legacy profiles report signed-depth differences. Guide comparisons
-    // use Euclidean distances between the final float32 XYZ positions.
     const auto compare = [&](std::span<const float> proposal) {
-        auto other = chart.xyz;
+        auto other = displace(chart, proposal);
+        checkGuides(chart, anchors, other);
         for (int i = 0; i < h * w; ++i) {
-            const float dz = proposal[i];
-            if (!(std::abs(dz) <= radius - 2) ||
-                ((i / w) % 80 == 0 && (i % w) % 80 == 0 && dz != 0))
+            if ((i / w) % 80 == 0 && (i % w) % 80 == 0 && proposal[i] != 0)
                 throw std::runtime_error("invalid comparison offset");
-            for (int a = 0; a < 3; ++a) other[3*i+a] += dz * chart.normals[3*i+a];
-            const double delta = chart.wide ? cv::norm(point(other, i) - point(xyz, i))
-                                            : std::abs(double(dz) - offsets[i]);
+            const double delta = std::abs(double(proposal[i]) - offsets[i]);
             totalDifference += delta;
             if (delta > maxDifference) {
                 maxDifference = delta;
@@ -482,22 +524,7 @@ vcr::tifxyz::Surface fitSurface(
         return other;
     };
     nlohmann::json editing;
-    const auto diagnostics = cornerReview(h, w, stack, offsets);
-    if (inspection && chart.wide) {
-        // Keep only the rendered packet. A full normal-profile dump for
-        // a 641 by 641 chart would contain over 73 million display values.
-        CornerInspection review;
-        std::vector<section::GuideView> views{{joint ? "Joint" : "Global", xyz}};
-        std::vector<float> other;
-        if (options.compareGuides) {
-            const auto alternative = solve(!joint);
-            other = compare(alternative);
-            views.push_back({joint ? "Global" : "Joint", other});
-        }
-        review.sections = section::reviewGuidePatch(*ct, h, w, views, options.sectionAt, offsets,
-                                                    diagnostics.weakCell, maxDifference > 0 ? peak : -1);
-        *inspection = std::move(review);
-    } else if (inspection) {
+    if (inspection) {
         CornerInspection review;
         std::vector<float> other;
         review.offsets = offsets;
@@ -547,12 +574,12 @@ vcr::tifxyz::Surface fitSurface(
             if (options.sections) {
                 std::vector<int> editIndices;
                 for (const auto& p : request.clicks) editIndices.push_back(p.row * w + p.col);
-                const section::Selection view{h, w, diagnostics.weakCell, peak,
+                const section::Selection view{h, w, report.weakCell, peak,
                                               options.pathConsensus, editIndices, edited && request.assisted};
                 auto& packet = review.sections;
                 packet = section::render(*ct, box, window, view, xyz, other);
                 packet["flags"] = flags;
-                packet["guide_grid"] = nr;
+                packet["guide_grid"] = chart.guideRows;
                 if (options.comparePaths) {
                     packet["path_disagreement_cell"] = {peak / w, peak % w};
                     packet["max_path_disagreement"] = maxDifference;
@@ -564,17 +591,7 @@ vcr::tifxyz::Surface fitSurface(
         }
         *inspection = std::move(review);
     }
-    vcr::tifxyz::Metadata meta;
-    meta.scale = {1.0 / pitch, 1.0 / pitch};
-    meta.extra = {
-        {"volume_uuid", options.volumeUuid}, {"scale_factor", 1},
-        {"review_status", "unreviewed"}, {"method", four ? "four_corner_phase" :
-            (chart.wide ? "guide-patch-phase-v1" : "nine-guide-phase-v1")},
-        {"corner_fit", {{"rows", h}, {"cols", w}, {"flags", flags}, {"allow_sparse", options.allowSparse},
-            {"m7_support", support}, {"min_face_cosine", cosine},
-            {"review_priority", diagnostics.priority}, {"weak_support_cell", diagnostics.weakCell},
-            {"mean_support_gap", diagnostics.gap}, {"rms_neighbor_offset_step", diagnostics.rms},
-            {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
+    auto meta = metadata(options, chart, four ? "four_corner_phase" : "nine-guide-phase-v1", std::move(report));
     if (options.editable) {
         auto& fit = meta.extra["corner_fit"];
         fit["correction_count"] = editing.at("clicks").size();
@@ -582,18 +599,6 @@ vcr::tifxyz::Surface fitSurface(
         fit["editing"] = std::move(editing);
         if (edited)
             meta.extra["method"] = request.assisted ? "four-corner-assisted-v1" : "four-corner-edits-v1";
-    }
-    if (!four) meta.extra["corner_fit"]["guide_grid"] = {nr, nc};
-    if (joint) {
-        meta.extra["method"] = "guide-patch-joint-v1";
-        meta.extra["corner_fit"]["guide_fit"] = "joint";
-    }
-    if (options.compareGuides) {
-        auto& fit = meta.extra["corner_fit"];
-        fit["guide_fit"] = joint ? "joint" : "global";
-        fit["mean_guide_disagreement"] = totalDifference / (h * w);
-        fit["max_guide_disagreement"] = maxDifference;
-        fit["guide_disagreement_cell"] = {peak / w, peak % w};
     }
     if (options.pathConsensus)
         meta.extra["method"] = four ? "four-corner-path-v1" : "nine-guide-path-v1";

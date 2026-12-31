@@ -106,9 +106,9 @@ int main(int argc, char** argv)
         ("guide-shape", po::value(&guideShape)->multitoken(),
             "Use ROWS COLS guides (2 to 9 per axis) in row order, with 80 intervals per guide spacing")
         ("guide-fit", po::value<std::string>(),
-            "With --guide-shape select global (default) or joint (experimental paths)")
+            "With --guide-shape select global (default), joint, guarded or blend")
         ("compare-guides", po::bool_switch(&options.compareGuides),
-            "Review both guide fits on identical CT sections, saving only the selected surface")
+            "Review global and joint on the same CT, or all four with guarded or blend. Save only the selected fit")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
             "Use the experimental path fit (81 x 81 with four points, 161 x 161 with nine)")
         ("compare-paths", po::bool_switch(&options.comparePaths),
@@ -161,7 +161,7 @@ int main(int argc, char** argv)
             if (selected.size() != std::size_t(guideShape[0] * guideShape[1]))
                 throw std::invalid_argument("supply one ordered ID per guide in row order");
             if (options.pathConsensus || options.comparePaths || options.editable)
-                throw std::invalid_argument("--guide-shape requires a phase fit without edits");
+                throw std::invalid_argument("--guide-shape cannot use corner paths or edits");
             if (!review.empty() && !options.sections)
                 throw std::invalid_argument("--guide-shape reviews require --ct and --sections");
         } else if (!guideGrid && selected.size() != 4) {
@@ -169,9 +169,13 @@ int main(int argc, char** argv)
         }
         if (args.count("guide-fit")) {
             const auto mode = args.at("guide-fit").as<std::string>();
-            if (guideShape.empty() || (mode != "global" && mode != "joint"))
-                throw std::invalid_argument("choose --guide-fit global or joint with --guide-shape");
-            if (mode == "joint") options.guideFit = vc::snap::GuideFit::Joint;
+            using vc::snap::GuideFit;
+            if (guideShape.empty()) throw std::invalid_argument("--guide-fit requires --guide-shape");
+            if (mode == "joint") options.guideFit = GuideFit::Joint;
+            else if (mode == "guarded") options.guideFit = GuideFit::Guarded;
+            else if (mode == "blend") options.guideFit = GuideFit::Blend;
+            else if (mode != "global")
+                throw std::invalid_argument("choose --guide-fit global, joint, guarded or blend");
         }
         if (options.compareGuides && (guideShape.empty() || !options.sections))
             throw std::invalid_argument("--compare-guides requires --guide-shape and CT sections");

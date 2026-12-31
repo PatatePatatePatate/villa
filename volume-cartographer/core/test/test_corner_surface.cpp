@@ -436,6 +436,17 @@ TEST_CASE("Nine guides fit one unreviewed patch with locked center and middle ed
     CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);
 }
 
+TEST_CASE("Tangential slip excludes displacement parallel to a rounded unit normal")
+{
+    using namespace guide_detail;
+    const double v = static_cast<float>(1. / std::sqrt(3.));
+    const Point n{v, v, v};
+    const Point along{33*v, 33*v, 33*v};
+    CHECK(tangentialMotion(along, n) < 1.e-12);
+    const Point tilted{33*v + .002, 33*v - .002, 33*v};
+    CHECK(std::abs(tangentialMotion(tilted, n) - .002 * std::sqrt(2.)) < 1.e-12);
+}
+
 TEST_CASE("A rectangular guide chart preserves the affine frame and rejects ambiguous inputs")
 {
     const int h = 161, w = 241;

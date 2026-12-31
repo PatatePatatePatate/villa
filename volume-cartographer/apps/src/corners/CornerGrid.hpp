@@ -33,6 +33,13 @@ inline Point cross(const Point& a, const Point& b)
             a[0] * b[1] - a[1] * b[0]};
 }
 
+// Stored normals have been rounded to float. A difference of squared
+// lengths can report artificial slip even for exactly parallel motion.
+inline double tangentialMotion(const Point& delta, const Point& normal)
+{
+    return length(cross(delta, normal)) / length(normal);
+}
+
 inline void checkPoint(const Point& p, const char* message)
 {
     for (double v : p)
@@ -181,9 +188,9 @@ void checkDense(const Row& above, const Row& row, const Row& below, const Point&
         checkFace(p, right, down, point(below[c + 1]), normal);
 }
 
-template<bool Checked>
+template<bool Checked, class Scalar>
 void sample(std::size_t nr, std::size_t nc, std::span<const Point> guides,
-            std::span<float> xyz, std::span<float> normals)
+            std::span<Scalar> xyz, std::span<Scalar> normals)
 {
     constexpr std::size_t maxGuides = Checked ? 9 : 3;
     const auto height = dense(nr), width = dense(nc);
@@ -256,8 +263,8 @@ void sample(std::size_t nr, std::size_t nc, std::span<const Point> guides,
             previous[c] = n;
             const std::size_t start = 3 * (r * width + c);
             for (std::size_t k = 0; k < 3; ++k) {
-                xyz[start + k] = static_cast<float>(row[c][k]);
-                normals[start + k] = static_cast<float>(n[k]);
+                xyz[start + k] = static_cast<Scalar>(row[c][k]);
+                normals[start + k] = static_cast<Scalar>(n[k]);
             }
         }
     }

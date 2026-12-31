@@ -608,3 +608,96 @@ TEST_CASE("Guide fit comparison keeps the saved surface first and uses one physi
     }
     CHECK(found);
 }
+
+TEST_CASE("Guarded preserves independent four-corner rays on a flat cell and samples the actual proposal")
+{
+    Scan scan(81, 81);
+    const auto& volume = *scan.m7.array;
+    const auto original = surfaceFromCorners(scan.corners, volume, scan.options);
+    scan.options.guideFit = GuideFit::Guarded;
+    const auto joined = surfaceFromGuidePatch(scan.corners, 2, 2, volume, scan.options);
+    CHECK(joined.metadata().extra.at("method") == "guide-patch-guarded-v1");
+    const auto& fit = joined.metadata().extra.at("corner_fit");
+    CHECK(fit.at("cell_join").at("choice") == "guarded");
+    // The positions are exactly planar in X and Y. Differentiating the
+    // unrounded bilinear frame can leave a few ulps in its normals.
+    CHECK(fit.at("max_tangential_displacement").get<double>() < 1.e-12);
+    for (int i = 0; i < 81 * 81; ++i) {
+        CHECK(joined.xyz()[3*i] == 8 + 2 * (i % 81));
+        CHECK(joined.xyz()[3*i+1] == 6 + 2 * (i / 81));
+    }
+    CHECK_FALSE(fit.contains("mean_support_gap"));
+    CHECK_FALSE(fit.contains("review_priority"));
+    CHECK_FALSE(fit.contains("at_search_limit"));
+    REQUIRE(original.xyz().size() == joined.xyz().size());
+    double error = 0;
+    for (std::size_t i = 0; i < original.xyz().size(); ++i)
+        error = std::max(error, std::abs(double(original.xyz()[i]) - joined.xyz()[i]));
+    CHECK(error < .0001);
+    CHECK_THROWS_AS((void)surfaceFromCorners(scan.corners, volume, scan.options), std::invalid_argument);
+    scan.options.guideFit = static_cast<GuideFit>(999);
+    CHECK_THROWS_AS((void)surfaceFromGuidePatch(scan.corners, 2, 2, volume, scan.options), std::invalid_argument);
+}
+
+TEST_CASE("Four-way inspection preserves the chosen guide proposal on a two-cell patch")
+{
+    Scan scan(81, 161);
+    using enum GuideFit;
+    const std::array<std::array<double, 3>, 6> grid{{
+        {8, 6, 48}, {168, 6, 49}, {328, 6, 48},
+        {8, 166, 48}, {168, 166, 48}, {328, 166, 48}
+    }};
+    CornerInspection review;
+    const auto fit = [&](GuideFit method, bool compare) {
+        auto cfg = scan.options;
+        cfg.guideFit = method;
+        cfg.compareGuides = cfg.sections = compare;
+        if (compare) cfg.sectionAt = {{20, 20}, {40, 80}, {72, 131}};
+        return surfaceFromGuidePatch(grid, 2, 3, *scan.m7.array, cfg,
+                                     compare ? &review : nullptr, compare ? scan.ct.array.get() : nullptr);
+    };
+    const auto g = fit(Global, false);
+    const auto j = fit(Joint, false);
+    const auto b = fit(Blend, false);
+    const auto h = fit(Guarded, false);
+    CHECK(b.metadata().extra.at("method") == "guide-patch-blend-v1");
+    CHECK(b.xyz() != g.xyz());
+    CHECK(b.xyz() != h.xyz());
+    CHECK(b.xyz() != j.xyz());
+    const auto check = [&](GuideFit selected, const Surface& first, const Surface& last) {
+        const auto result = fit(selected, true);
+        CHECK(result.xyz() == first.xyz());
+        const auto& info = result.metadata().extra.at("corner_fit");
+        const auto& packet = review.sections;
+        REQUIRE(packet.at("methods").size() == 4);
+        const char* names[] = {selected == Blend ? "Blend" : "Guarded", "Global", "Joint",
+                               selected == Blend ? "Guarded" : "Blend"};
+        const Surface* surfaces[] = {&first, &g, &j, &last};
+        for (int k = 0; k < 4; ++k) {
+            CHECK(info.at("compared_guides").at(k) == names[k]);
+            CHECK(packet.at("methods").at(k).at("name") == names[k]);
+            for (int r = 0; r <= 80; r += 80) {
+                for (int c = 0; c <= 160; c += 80) {
+                    for (int d = 0; d < 3; ++d)
+                        CHECK(surfaces[k]->xyz()[(r * 161 + c) * 3 + d] == grid[r / 80 * 3 + c / 80][d]);
+                }
+            }
+        }
+        REQUIRE(packet.at("sections").size() == 3);
+        for (const auto& saved : packet.at("sections")) {
+            const auto idx = saved.at("row").get<int>() * 161 + saved.at("col").get<int>();
+            REQUIRE(saved.at("contours").size() == 4);
+            REQUIRE(saved.at("xyz").size() == 4);
+            for (int k = 1; k < 4; ++k)
+                for (int d = 0; d < 3; ++d) {
+                    const double delta = saved.at("xyz")[0][d].get<double>() -
+                                         saved.at("xyz")[k][d].get<double>();
+                    CHECK(delta == double(first.xyz()[idx*3+d]) - surfaces[k]->xyz()[idx*3+d]);
+                }
+        }
+        CHECK(info.at("max_guide_disagreement").get<double>() > 0);
+        return info.at("max_guide_disagreement").get<double>();
+    };
+    const double spread = check(Blend, b, h);
+    CHECK(check(Guarded, h, b) == spread);
+}

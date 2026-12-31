@@ -16,7 +16,7 @@ namespace vc::snap {
 using CornerCoordinates = std::array<std::array<double, 3>, 4>;
 using GuideCoordinates = std::array<std::array<double, 3>, 9>;
 
-enum class GuideFit { Global, Joint };
+enum class GuideFit { Global, Joint, Guarded, Blend };
 
 // The four vertices must be in row-major order, expressed in native XYZ
 // voxels of the supplied level-zero M7 array. A fit is always unreviewed.
@@ -34,7 +34,8 @@ struct CornerOptions {
     std::optional<nlohmann::json> corrections; // Complete set, relative to the original phase fit.
     std::vector<std::array<int, 2>> sectionAt; // Guide patch only. Zero-based interior row, column.
     GuideFit guideFit = GuideFit::Global;
-    bool compareGuides = false; // Include the other guide estimate on the same physical sections.
+    // Global and Joint compare with each other. Guarded and Blend include all four.
+    bool compareGuides = false;
 };
 
 struct CornerVolume {
@@ -71,7 +72,7 @@ struct CornerInspection {
     const GuideCoordinates& guides, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
 
-// One natural cubic chart through a rectangular grid. Guide positions are
+// One surface through a rectangular grid. Guide positions are
 // row-major and each consecutive pair spans 80 intervals in the output.
 // By default this uses the global phase objective even for a 2 x 2 grid.
 // Reviewing a guide patch requires sections and a registered CT.

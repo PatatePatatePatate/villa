@@ -15,7 +15,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its eight test targets alone, use the smaller build.
+For the command and its ten test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -39,8 +39,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
   test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted \
-  test_pinned_grid test_wide_phase
-ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted)|test_pinned_grid|test_wide_phase)$' --output-on-failure
+  test_corner_stitch test_corner_blend test_pinned_grid test_wide_phase
+ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted|stitch|blend)|test_pinned_grid|test_wide_phase)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -316,6 +316,43 @@ with every guide fixed. The resulting tifxyz method is
 `guide-patch-joint-v1`. Use these options only with `--guide-shape`.
 The earlier `--path-consensus` and `--compare-paths` modes have different
 estimators and grid requirements.
+
+### Fit individual cells and compare all four estimates
+
+Replace `--guide-fit joint` in the example with `--guide-fit guarded` or
+`--guide-fit blend`. Both methods work with `--output` or `--dry-run` using
+only M7 and guides. Add `--ct`, `--review`, `--sections` and
+`--compare-guides` to put all four methods in one CT inspection. The first
+name in `compared_guides` identifies the saved mesh. Choose the other
+views from the A and B menus. Global and Joint retain their two-method
+comparison to avoid the cost and footprint of the independent cell fits.
+
+**Guarded** fits each four-guide rectangle along its own bilinear normals.
+It adjusts shared edges before assembling the cells and checks the result
+against simple averaging. If the repair worsens the guarded geometry
+checks, the entire patch falls back to averaging. See `cell_join.choice`
+and `cell_join.fallback_reasons`. The usual guide and face checks still
+apply to the final mesh. A fallback can fail those checks.
+
+A joined vertex can move sideways relative to its original ray. Guarded
+therefore samples M7 at the saved XYZ positions. It reports the largest
+tangential displacement and selects weak areas using those samples. It
+omits the search-limit, normal-profile gap and review-priority fields. The
+automatic excursion and step sections use the component of displacement
+along the original normal only to select inspection sites.
+
+**Blend** combines Joint with a corrected mixture of Global and Guarded.
+It aligns joined vertices to the natural chart along its normals before
+mixing, preserving the original guides. It uses both the independent cell
+and continuous M7 profiles. Expect extra reads, particularly near the
+outer edges, and a longer fit. Missing chunks in either set of profiles
+can stop the command. The method IDs are `guide-patch-guarded-v1` and
+`guide-patch-blend-v1`.
+
+With four views, the reported disagreement at each vertex is the largest
+of the six pairwise XYZ distances. The command summarizes this field by
+its mean, maximum and peak position. Choosing another primary estimate can
+change the XY plane. Use the same packet for a fixed-plane comparison.
 
 ## Review the proposal
 
@@ -806,6 +843,48 @@ to 0.00001 voxel on the PHerc0306B and PHerc0343 profile arrays.
 These numbers come from a search over 24 path variations after the six
 regions had already been scored. Use them as development evidence only.
 Inspect both estimates in CT when the choice affects a reconstruction.
+
+### Which guide fit to try first
+
+On 44 additional curved regions, Blend had the lowest mean distance to
+existing reference meshes. Joint was close and uses only the natural
+chart profiles. Use Joint to limit sampling, or compare all four when the
+extra reads are affordable. Inspect the original CT before accepting
+either proposal. Guide errors and disagreements near another sheet can
+dominate these averages.
+
+The comparison used PHerc0139, PHerc0306B, PHerc0814 and PHerc0841.
+All four scans had appeared in development. The new sites avoided
+previously recorded test locations and one another. We selected for
+higher curvature within each group. Thirty-two sites used nine guides
+and twelve used sixteen. At each site the methods received the same
+precise guide coordinates from the reference surface. We compared each
+remaining source knot to its nearest point on the dense mesh, then
+weighted site means equally. The last two columns pool counts across
+16,268 withheld knots per method.
+
+| Python reference fit | Mean distance in voxels | Over 4 | Over 10 |
+| --- | ---: | ---: | ---: |
+| Blend | 2.566 | 3,096 | 372 |
+| Joint | 2.644 | 3,211 | 458 |
+| Sparse adaptation of Scrollphase | 2.744 | 3,537 | 420 |
+| Global | 2.862 | 3,827 | 542 |
+| Guarded | 3.024 | 4,121 | 601 |
+
+We fixed the methods and decision rule before scoring and verified
+all predictions before loading the withheld references. Blend improved
+the primary comparison with Guarded by 15.14%, winning 35 of 44 sites.
+It retained all 480 guides and passed both diagonal checks. The gain
+ranged from 12.37% to 16.71% when omitting one scan at a time. At
+matching grid indices the gain was only 2.75%. One PHerc0306B site
+contributed 100 of the 372 distances above ten voxels.
+
+The broader 10% target failed. Gains were 10.34% over Global, 6.50%
+over the Scrollphase adaptation and 2.97% over Joint. The comparison
+measures agreement with existing meshes under perfect guide placement.
+Source meshes may contain errors and model overlap is unknown. These
+numbers cannot establish correct layer identity, operator time savings
+or performance on new scrolls.
 
 ## Experimental path consensus
 
