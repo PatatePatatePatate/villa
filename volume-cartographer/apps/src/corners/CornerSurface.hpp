@@ -36,6 +36,7 @@ struct CornerOptions {
     GuideFit guideFit = GuideFit::Global;
     // Global and Joint compare with each other. Guarded and Blend include all four.
     bool compareGuides = false;
+    bool keepFits = false; // Also materialize comparison meshes for later CT inspection.
 };
 
 struct CornerVolume {
@@ -58,6 +59,7 @@ struct CornerInspection {
     std::vector<std::uint8_t> m7;
     std::vector<std::uint8_t> ct;
     std::vector<float> alternativeOffsets; // Optional overlay only, never a second output.
+    std::vector<vcr::tifxyz::Surface> otherFits; // Extra meshes only for --keep-fits.
     nlohmann::json sections; // Null unless requested. The writer attaches the new surface UUID.
     nlohmann::json editing;  // Original offsets and the complete active correction list, if editable.
 };

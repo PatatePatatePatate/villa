@@ -1,6 +1,8 @@
 #include "corners/CornerJson.hpp"
 #include "corners/CornerPoints.hpp"
 #include "corners/CornerSurface.hpp"
+#include "corners/GuidePatchFit.hpp"
+#include "corners/GuidePatchReslice.hpp"
 
 #include <boost/program_options.hpp>
 #include <vc_reader/cache.hpp>
@@ -14,11 +16,14 @@
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -51,17 +56,51 @@ nlohmann::json profilePacket(vc::snap::CornerInspection& review, const vcr::tifx
     return result;
 }
 
-void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
-                    vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
+fs::path newDirectory(fs::path target)
 {
-    const bool patch = review.sections.is_object() && review.sections.value("format", "") == "wide-ct-v1";
-    // Publish the review and the exact surface together. Neither is visible
-    // under the requested name until both are complete.
+    if (!target.has_filename()) target = target.parent_path();
+    if (!target.has_filename() || target.filename() == "." || target.filename() == "..")
+        throw std::invalid_argument("choose a new output directory name");
+    if (fs::exists(fs::symlink_status(target))) throw std::invalid_argument("output already exists");
+    return target;
+}
+
+// Every output in a review becomes visible together, including optional
+// alternate surfaces. A CT-only replay never writes to the original review.
+template<class Write>
+void publishReview(const fs::path& folder, Write write)
+{
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto stage = folder.parent_path() / (".vc_corner_review_" + std::to_string(stamp));
     if (!fs::create_directory(stage)) throw std::runtime_error("cannot stage the local review");
     try {
+        write(stage);
+        vcr::files::publishPath(stage, folder, false);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(stage, ignored);
+        throw;
+    }
+}
+
+void writeSections(const fs::path& path, const nlohmann::json& packet)
+{
+    const auto bytes = packet.dump();
+    if (bytes.size() > 48 * 1024 * 1024)
+        throw std::runtime_error("the CT review is too large for the section viewer");
+    vcr::zarr::atomicWrite(path, bytes, vcr::zarr::Durability::Fsync);
+}
+
+void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
+                    vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
+{
+    const bool patch = review.sections.is_object() && review.sections.value("format", "") == "wide-ct-v1";
+    publishReview(folder, [&](const fs::path& stage) {
         vcr::tifxyz::write(stage / "proposal.tifxyz", surface, settings);
+        for (auto& alternative : review.otherFits) {
+            const auto& info = vc::snap::guideMethod(alternative.metadata().extra.at("method").get<std::string>());
+            vcr::tifxyz::write(stage / (std::string(info.option) + ".tifxyz"), alternative, settings);
+        }
         // The writer assigns the UUID when materializing a new surface.
         if (!patch) {
             auto result = profilePacket(review, surface);
@@ -71,35 +110,65 @@ void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
         if (!review.sections.is_null()) {
             review.sections["surface_uuid"] = surface.metadata().uuid;
             if (patch) review.sections["id"] = "Guide patch " + surface.metadata().uuid;
-            const auto bytes = review.sections.dump();
-            if (bytes.size() > 48 * 1024 * 1024)
-                throw std::runtime_error("the CT review is too large for the section viewer");
-            vcr::zarr::atomicWrite(stage / (patch ? "ct.json" : "sections.json"), bytes,
-                                   vcr::zarr::Durability::Fsync);
+            writeSections(stage / (patch ? "ct.json" : "sections.json"), review.sections);
         }
-        vcr::files::publishPath(stage, folder, false);
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove_all(stage, ignored);
-        throw;
-    }
+    });
+}
+
+std::shared_ptr<vcr::MemoryCache> decodedCache(int cacheMiB)
+{
+    if (!cacheMiB) return {};
+    vcr::cache::ProcessCacheSettings settings;
+    settings.memoryBytes = std::size_t(cacheMiB) << 20;
+    vcr::cache::configureProcessCaches(settings);
+    return vcr::cache::processMemoryCache();
+}
+
+void reslice(const po::variables_map& args, const po::parsed_options& command,
+             std::span<const std::string> paths, const vc::snap::CornerOptions& options,
+             const fs::path& ct, const fs::path& review, int cacheMiB)
+{
+    // Reject even explicitly disabled fitting flags. No CLI option here
+    // should silently suggest a new surface will be computed.
+    constexpr std::string_view allowed[] = {"reslice", "section-at", "sections-from",
+                                             "ct", "volume-uuid", "review", "cache-mib"};
+    for (const auto& opt : command.options)
+        if (std::find(std::begin(allowed), std::end(allowed), opt.string_key) == std::end(allowed))
+            throw std::invalid_argument("incompatible with --reslice: --" + opt.string_key);
+    if (!fs::is_directory(ct) || review.empty() || paths.empty() || paths.size() > 4)
+        throw std::invalid_argument("--reslice needs one to four meshes, --ct and a new --review directory");
+    const auto target = newDirectory(review);
+    const auto dest = fs::weakly_canonical(fs::absolute(target));
+    requireOutside(ct, dest);
+    for (const auto& path : paths) requireOutside(path, dest);
+    std::optional<fs::path> request;
+    if (args.count("sections-from")) request = args.at("sections-from").as<std::string>();
+    const auto scan = vc::snap::openCornerVolume(ct, options.volumeUuid, nullptr, decodedCache(cacheMiB));
+    const auto result = vc::snap::section::resliceGuidePatches(
+        paths, scan, options.volumeUuid, options.sectionAt, request);
+    publishReview(target, [&](const fs::path& stage) { writeSections(stage / "ct.json", result); });
+    nlohmann::json info = {{"shape", result.at("shape")}, {"surface_uuid", result.at("surface_uuid")},
+                            {"sections", result.at("sections").size()}};
+    for (const auto& method : result.at("methods")) info["methods"].push_back(method.at("name"));
+    std::cout << info.dump(2) << '\n';
+    std::cerr << "Unreviewed saved surfaces. Keep the new CT sections private.\n";
 }
 } // namespace
 
 int main(int argc, char** argv)
 {
     std::string input, m7, ct, output, review;
-    std::vector<std::string> selected;
+    std::vector<std::string> selected, savedFits;
     std::vector<int> guideShape, sectionsAt;
     vc::snap::CornerOptions options;
     bool dryRun = false, guideGrid = false;
     int cacheMiB;
     po::options_description help(
-        "Propose one unreviewed surface from ordered VC3D points on the same sheet");
+        "Fit a sheet from --points, --ids and --m7 or inspect saved guide meshes with --reslice");
     help.add_options()
         ("help,h", "Show this help")
-        ("points,p", po::value(&input)->required(), "VC3D v1 point collection JSON")
-        ("ids", po::value(&selected)->multitoken()->required(),
+        ("points,p", po::value(&input), "VC3D v1 point collection JSON")
+        ("ids", po::value(&selected)->multitoken(),
             "IDs or collection/ID pairs in row order, starting at top left")
         ("guide-grid", po::bool_switch(&guideGrid),
             "Use nine IDs in 3 by 3 row order for one 161 by 161 surface instead of four corners")
@@ -108,25 +177,31 @@ int main(int argc, char** argv)
         ("guide-fit", po::value<std::string>(),
             "With --guide-shape select global (default), joint, guarded or blend")
         ("compare-guides", po::bool_switch(&options.compareGuides),
-            "Review global and joint on the same CT, or all four with guarded or blend. Save only the selected fit")
+            "Compare global and joint or all four with guarded or blend. Save the selected fit by default")
+        ("keep-fits", po::bool_switch(&options.keepFits),
+            "Also save each alternate mesh from --compare-guides in the review")
+        ("reslice", po::value(&savedFits)->multitoken(),
+            "Use 1 to 4 saved guide tifxyz directories in order, with --ct, --review and section locations")
+        ("sections-from", po::value<std::string>(),
+            "Use the inspector's section request JSON with --reslice instead of --section-at")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
             "Use the experimental path fit (81 x 81 with four points, 161 x 161 with nine)")
         ("compare-paths", po::bool_switch(&options.comparePaths),
             "Include the other fit in --review for visual comparison (same grid restrictions)")
         ("volume-uuid", po::value(&options.volumeUuid)->required(), "Target catalog volume ID")
         ("source-scale", po::value<double>(), "Scale of exported XYZ relative to volume XYZ if missing in JSON")
-        ("m7", po::value(&m7)->required(), "Local registered uint8 ZYX M7 store root (level zero)")
+        ("m7", po::value(&m7), "Local registered uint8 ZYX M7 store root (level zero)")
         ("rows", po::value<int>(), "Knot rows for four corners (21 to 181). Guide modes determine the size")
         ("cols", po::value<int>(), "Knot columns for four corners (21 to 181). Guide modes determine the size")
         ("cache-mib", po::value(&cacheMiB)->default_value(128),
             "Shared decoded M7 and CT chunk budget in MiB (0 disables reuse)")
         ("allow-sparse", po::bool_switch(&options.allowSparse), "Treat absent M7 chunks as intentional Zarr fill")
         ("output,o", po::value(&output), "New tifxyz directory outside the M7 array")
-        ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json (ct.json with --guide-shape)")
+        ("review", po::value(&review), "New local review directory (--reslice writes ct.json only)")
         ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
         ("sections", po::bool_switch(&options.sections), "Add registered CT slices and flattened images to --review")
         ("section-at", po::value(&sectionsAt)->multitoken()->composing(),
-            "Choose an interior ROW COL for --guide-shape --sections (zero-based, repeat up to 12 times)")
+            "Interior ROW COL with --guide-shape --sections or --reslice (zero-based, repeat up to 12 times)")
         ("editable", po::bool_switch(&options.editable), "Enable four-corner CT editing on an 81 x 81 phase review")
         ("assisted", po::bool_switch(&options.assisted), "Enable noisy depth estimates and suggestions with --editable")
         ("corrections", po::value<std::string>(), "Apply a complete inspector JSON edit list with --editable")
@@ -136,9 +211,12 @@ int main(int argc, char** argv)
     try {
         po::variables_map args;
         const auto command = po::parse_command_line(argc, argv, help);
+        bool sawReslice = false;
         for (const auto& opt : command.options) {
             // Boost concatenates repeated vector options. Keep the two
             // dimensions together so an incomplete flag cannot be hidden.
+            if (opt.string_key == "reslice" && std::exchange(sawReslice, true))
+                throw std::invalid_argument("specify --reslice once with meshes in display order");
             if (opt.string_key == "guide-shape" && opt.value.size() != 2)
                 throw std::invalid_argument("specify --guide-shape ROWS COLS together");
             if (opt.string_key == "section-at" && opt.value.size() != 2)
@@ -152,6 +230,23 @@ int main(int argc, char** argv)
         po::notify(args);
         if (cacheMiB < 0 || std::size_t(cacheMiB) > (std::numeric_limits<std::size_t>::max() >> 20))
             throw std::invalid_argument("expected a nonnegative --cache-mib that fits in memory size units");
+        if (args.count("section-at")) {
+            if (sectionsAt.empty() || sectionsAt.size() % 2 != 0 || sectionsAt.size() > 24)
+                throw std::invalid_argument("use one to twelve --section-at pairs");
+            for (std::size_t i = 0; i < sectionsAt.size(); i += 2)
+                options.sectionAt.push_back({sectionsAt[i], sectionsAt[i + 1]});
+        }
+        if (args.count("reslice")) {
+            reslice(args, command, savedFits, options, ct, review, cacheMiB);
+            return 0;
+        }
+        if (args.count("sections-from"))
+            throw std::invalid_argument("--sections-from requires --reslice");
+        for (const char* key : {"points", "ids", "m7"})
+            if (!args.count(key))
+                throw std::invalid_argument(std::string("missing required --") + key + " for fitting");
+        if (options.keepFits && !options.compareGuides)
+            throw std::invalid_argument("--keep-fits requires --compare-guides");
         if (guideGrid && selected.size() != 9) throw std::invalid_argument("specify nine ordered --ids with --guide-grid");
         if (args.count("guide-shape")) {
             if (guideGrid) throw std::invalid_argument("choose --guide-shape or --guide-grid");
@@ -169,13 +264,13 @@ int main(int argc, char** argv)
         }
         if (args.count("guide-fit")) {
             const auto mode = args.at("guide-fit").as<std::string>();
-            using vc::snap::GuideFit;
             if (guideShape.empty()) throw std::invalid_argument("--guide-fit requires --guide-shape");
-            if (mode == "joint") options.guideFit = GuideFit::Joint;
-            else if (mode == "guarded") options.guideFit = GuideFit::Guarded;
-            else if (mode == "blend") options.guideFit = GuideFit::Blend;
-            else if (mode != "global")
-                throw std::invalid_argument("choose --guide-fit global, joint, guarded or blend");
+            const auto& fits = vc::snap::guideFits;
+            const auto it = std::find_if(fits.begin(), fits.end(), [&](const auto& entry) {
+                return mode == entry.option;
+            });
+            if (it == fits.end()) throw std::invalid_argument("choose --guide-fit global, joint, guarded or blend");
+            options.guideFit = it->fit;
         }
         if (options.compareGuides && (guideShape.empty() || !options.sections))
             throw std::invalid_argument("--compare-guides requires --guide-shape and CT sections");
@@ -184,13 +279,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
         if (options.sections && (review.empty() || !args.count("ct")))
             throw std::invalid_argument("--sections requires --review and --ct");
-        if (args.count("section-at")) {
-            if (guideShape.empty() || !options.sections || sectionsAt.empty() ||
-                sectionsAt.size() % 2 != 0 || sectionsAt.size() > 24)
-                throw std::invalid_argument("use one to twelve --section-at pairs with --guide-shape and --sections");
-            for (std::size_t i = 0; i < sectionsAt.size(); i += 2)
-                options.sectionAt.push_back({sectionsAt[i], sectionsAt[i + 1]});
-        }
+        if (!sectionsAt.empty() && (guideShape.empty() || !options.sections))
+            throw std::invalid_argument("use --section-at with --guide-shape and --sections");
         if (options.comparePaths && review.empty())
             throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
@@ -211,12 +301,7 @@ int main(int argc, char** argv)
         }
         fs::path target = review.empty() ? output : review;
         if (!dryRun) {
-            // The writer creates the parent directory before publication.
-            // A trailing slash would make the destination its own parent.
-            if (!target.has_filename()) target = target.parent_path();
-            if (!target.has_filename() || target.filename() == "." || target.filename() == "..")
-                throw std::invalid_argument("choose a new output directory name");
-            if (fs::exists(fs::symlink_status(target))) throw std::invalid_argument("output already exists");
+            target = newDirectory(target);
             const auto dest = fs::weakly_canonical(fs::absolute(target));
             requireOutside(m7, dest);
             if (!ct.empty()) requireOutside(ct, dest);
@@ -226,20 +311,28 @@ int main(int argc, char** argv)
         if (args.count("rows")) options.rows = args.at("rows").as<int>();
         if (args.count("cols")) options.cols = args.at("cols").as<int>();
         // Both immutable inputs share one decoded-chunk budget for this invocation.
-        std::shared_ptr<vcr::MemoryCache> cache;
-        if (cacheMiB) {
-            vcr::cache::ProcessCacheSettings settings;
-            settings.memoryBytes = std::size_t(cacheMiB) << 20;
-            vcr::cache::configureProcessCaches(settings);
-            cache = vcr::cache::processMemoryCache();
-        }
+        auto cache = decodedCache(cacheMiB);
         vc::snap::CornerInspection profile;
         const auto fit = [&](const auto& anchors, auto solve) {
             const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid, nullptr, cache);
             const auto scan = ct.empty() ? vc::snap::CornerVolume{}
                                          : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume, cache);
             auto result = solve(anchors, *volume.array, options, review.empty() ? nullptr : &profile, scan.array.get());
-            result.metadata().extra["corner_fit"]["anchors_xyz_level0"] = anchors;
+            const auto annotate = [&](vcr::tifxyz::Surface& surface) {
+                auto& meta = surface.metadata().extra;
+                auto& report = meta["corner_fit"];
+                report["anchors_xyz_level0"] = anchors;
+                report["point_ids"] = selected;
+                if (scale) report["source_scale"] = *scale;
+                if (!guideShape.empty()) {
+                    auto& source = meta["guide_source"];
+                    source["shape_zyx"] = volume.array->meta.shape;
+                    const auto spacing = volume.spacingUm ? volume.spacingUm : scan.spacingUm;
+                    if (spacing) source["spacing_um_xyz"] = *spacing;
+                }
+            };
+            annotate(result);
+            for (auto& other : profile.otherFits) annotate(other);
             return result;
         };
         auto surface = [&] {
@@ -263,8 +356,6 @@ int main(int argc, char** argv)
                        vc::snap::surfaceFromCorners);
         }();
         auto& meta = surface.metadata().extra;
-        meta["corner_fit"]["point_ids"] = selected;
-        if (scale) meta["corner_fit"]["source_scale"] = *scale;
         if (!dryRun) {
             // A contiguous strip keeps patches up to 641 x 641 readable
             // without decoding full 1024 x 1024 tiles.

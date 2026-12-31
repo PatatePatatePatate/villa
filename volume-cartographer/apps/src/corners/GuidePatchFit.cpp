@@ -4,6 +4,7 @@
 #include "CornerPhase.hpp"
 #include "CornerStitch.hpp"
 #include "GuidePatchSections.hpp"
+#include "GuidePatchFit.hpp"
 
 #include <algorithm>
 #include <array>
@@ -146,7 +147,7 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
     const bool paired = options.compareGuides;
     const bool cells = selected == Guarded || selected == Blend;
     const bool wantBlend = selected == Blend || (cells && paired);
-    std::array<Estimate, 4> estimates;
+    std::array<Estimate, guideFits.size()> estimates;
     const auto get = [&](GuideFit mode) -> Estimate& {
         return estimates.at(static_cast<std::size_t>(mode));
     };
@@ -158,9 +159,9 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
         checkGuides(chart, guides, get(Guarded).xyz);
     }
 
-    Report report;
+    std::vector<float> stack;
     if (selected != Guarded || paired) {
-        const auto stack = sampleM7(chart, m7, options.allowSparse);
+        stack = sampleM7(chart, m7, options.allowSparse);
         const auto solve = [&](GuideFit mode, std::vector<float> z) {
             auto& out = get(mode);
             out.xyz = displace(chart, z);
@@ -169,49 +170,51 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
         if (selected == Global || paired || wantBlend) solve(Global, fitWidePhase(h, w, stack));
         if (selected == Joint || paired || wantBlend) solve(Joint, fitWidePathPhase(h, w, stack));
         if (wantBlend) get(Blend) = blend(guides, chart, get(Global), get(Guarded), get(Joint));
-        if (selected != Guarded)
-            report = normalReport(chart, stack, saved.depth, checkFaces(chart, saved.xyz));
     }
-    checkGuides(chart, guides, saved.xyz);
-    if (selected == Guarded)
-        report = joinedReport(saved, chart, m7, options.allowSparse, checkFaces(chart, saved.xyz));
-    if (cells) describeJoin(report, join);
-
-    struct Label { const char* name; const char* option; const char* method; };
-    const auto label = [](GuideFit mode) -> Label {
-        switch (mode) {
-            case Global: return {"Global", "global", "guide-patch-phase-v1"};
-            case Joint: return {"Joint", "joint", "guide-patch-joint-v1"};
-            case Guarded: return {"Guarded", "guarded", "guide-patch-guarded-v1"};
-            case Blend: return {"Blend", "blend", "guide-patch-blend-v1"};
-        }
-        throw std::invalid_argument("unknown guide fit");
+    const auto describe = [&](GuideFit mode, double cosine, bool comparing) {
+        auto& estimate = get(mode);
+        auto report = mode == Guarded
+            ? joinedReport(estimate, chart, m7, options.allowSparse, cosine)
+            : normalReport(chart, stack, estimate.depth, cosine);
+        if (mode == Guarded || mode == Blend) describeJoin(report, join);
+        if (mode != Global || comparing) report.metrics["guide_fit"] = guideInfo(mode).option;
+        return report;
     };
-    if (selected != Global || paired) report.metrics["guide_fit"] = label(selected).option;
+    checkGuides(chart, guides, saved.xyz);
+    auto report = describe(selected, checkFaces(chart, saved.xyz), paired);
     if (inspection) {
-        // Order never changes which estimate is written or the CT grid.
-        // All views must be valid even when only one mesh is exported.
-        std::vector<section::GuideView> views{{label(selected).name, saved.xyz}};
+        // Keep all views alive until the last contour has been rendered.
+        std::vector<section::GuideView> views{{guideInfo(selected).name, saved.xyz}};
+        CornerInspection review;
+        if (options.keepFits) review.otherFits.reserve(guideFits.size() - 1);
         int peak = -1;
         if (paired) {
-            for (auto mode : {Global, Joint, Guarded, Blend}) {
+            for (const auto& [mode, name, option, method] : guideFits) {
                 if (mode == selected || (!cells && (mode == Guarded || mode == Blend))) continue;
-                const auto& xyz = get(mode).xyz;
+                auto& xyz = get(mode).xyz;
                 checkGuides(chart, guides, xyz);
-                checkFaces(chart, xyz);
-                views.push_back({label(mode).name, xyz});
+                const double cosine = checkFaces(chart, xyz);
+                if (options.keepFits) {
+                    auto meta = metadata(options, chart, method, describe(mode, cosine, false));
+                    review.otherFits.emplace_back(h, w, std::move(xyz), std::vector<std::uint8_t>{},
+                                                  std::move(meta));
+                    views.push_back({name, review.otherFits.back().xyz()});
+                } else {
+                    views.push_back({name, xyz});
+                }
             }
             peak = spread(views, w, report.metrics);
             if (cells) {
                 for (const auto& view : views) report.metrics["compared_guides"].push_back(view.name);
             }
         }
-        CornerInspection review;
+        // The large depth stack is no longer needed while sampling CT.
+        std::vector<float>().swap(stack);
         review.sections = section::reviewGuidePatch(*ct, h, w, views, options.sectionAt,
                                                     saved.depth, report.weakCell, peak);
         *inspection = std::move(review);
     }
-    auto meta = metadata(options, chart, label(selected).method, std::move(report));
+    auto meta = metadata(options, chart, guideInfo(selected).method, std::move(report));
     return vcr::tifxyz::Surface(h, w, std::move(saved.xyz), {}, std::move(meta));
 }
 

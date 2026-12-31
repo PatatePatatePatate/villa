@@ -4,6 +4,7 @@
 #include "CornerAssisted.hpp"
 #include "CornerSections.hpp"
 #include "CornerSlice.hpp"
+#include "GuidePatchReslice.hpp"
 #include "support/TempDir.hpp"
 
 #include <vc_reader/array.hpp>
@@ -15,6 +16,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -700,4 +702,85 @@ TEST_CASE("Four-way inspection preserves the chosen guide proposal on a two-cell
     };
     const double spread = check(Blend, b, h);
     CHECK(check(Guarded, h, b) == spread);
+}
+
+TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject a stale request")
+{
+    Scan scan(81, 81);
+    auto& cfg = scan.options;
+    cfg.sections = cfg.keepFits = true;
+    cfg.guideFit = GuideFit::Blend;
+    cfg.sectionAt = {{20, 32}, {61, 55}};
+    CornerInspection review;
+    const auto fit = [&] {
+        return surfaceFromGuidePatch(scan.corners, 2, 2, *scan.m7.array, cfg, &review, scan.ct.array.get());
+    };
+    CHECK_THROWS_AS((void)fit(), std::invalid_argument);
+    cfg.compareGuides = true;
+    auto first = fit();
+    REQUIRE(review.otherFits.size() == 3);
+
+    std::vector<std::string> paths;
+    vcr::tifxyz::WriteOptions settings;
+    settings.tile.reset();
+    settings.compression = "none";
+    settings.workers = 1;
+    const auto save = [&](Surface& mesh) {
+        auto& meta = mesh.metadata().extra;
+        meta["corner_fit"]["anchors_xyz_level0"] = scan.corners;
+        meta["guide_source"] = {{"shape_zyx", scan.ct.array->meta.shape}, {"spacing_um_xyz", {5., 5., 8.}}};
+        const auto dir = scan.tmp.path / (std::to_string(paths.size()) + ".tifxyz");
+        vcr::tifxyz::write(dir, mesh, settings);
+        paths.push_back(dir.string());
+    };
+    save(first);
+    for (auto& other : review.otherFits) save(other);
+    const auto uuid = first.metadata().uuid;
+    auto expected = review.sections;
+    expected["surface_uuid"] = uuid;
+    expected["id"] = "Guide patch " + uuid;
+    cfg.keepFits = false;
+    CHECK(fit().xyz() == first.xyz());
+    CHECK(review.otherFits.empty());
+
+    scan.m7 = {};
+    scan.ct.spacingUm = std::array{5., 5., 8.};
+    const auto replay = [&] {
+        return section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt, std::nullopt);
+    };
+    CHECK(replay() == expected);
+    const auto file = scan.tmp.path / "request.json";
+    const auto request = [&](const Json& doc) {
+        std::ofstream(file) << doc.dump();
+        return section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, {}, file);
+    };
+    Json doc = {{"format", "vc-guide-sections-v1"}, {"surface_uuid", uuid},
+                {"shape", {81, 81}}, {"sites", cfg.sectionAt}};
+    CHECK(request(doc) == expected);
+    std::swap(paths[0], paths[1]);
+    CHECK_THROWS_AS((void)request(doc), std::invalid_argument);
+    const auto swapped = replay();
+    CHECK(swapped.at("surface_uuid") != uuid);
+    CHECK(swapped.at("methods")[0].at("name") == "Global");
+    std::swap(paths[0], paths[1]);
+    doc["sites"] = {{79, 1}};
+    const auto other = request(doc);
+    REQUIRE(other.at("sections").size() == 1);
+    CHECK(other.at("sections")[0].at("row") == 79);
+    for (const auto& sites : {Json::array(), Json::array({{79, 1}, {79, 1}}),
+                              Json::array({{72.5, 1}}), Json::array({{2, 80}})}) {
+        doc["sites"] = sites;
+        CHECK_THROWS_AS((void)request(doc), std::invalid_argument);
+    }
+    doc["sites"] = cfg.sectionAt;
+    doc["shape"] = {81, 161};
+    CHECK_THROWS_AS((void)request(doc), std::invalid_argument);
+    CHECK_THROWS_AS((void)section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt, file),
+                    std::invalid_argument);
+    paths[1] = paths[0];
+    CHECK_THROWS_AS((void)replay(), std::invalid_argument);
+    paths.resize(1);
+    CHECK(replay().at("methods").size() == 1);
+    scan.ct.spacingUm->at(2) = 5.;
+    CHECK_THROWS_AS((void)replay(), std::invalid_argument);
 }

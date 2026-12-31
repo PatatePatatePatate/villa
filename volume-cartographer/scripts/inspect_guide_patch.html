@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-a0xxHJMNuwXInLCwUv1VzeSRAAISgxetr9Jnjk0zf20='; style-src 'sha256-cuZdPGCDMC4/5IhmcTvzjVhkc1QKmznDrYG+qUjMYiQ='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Q1zP/eNUboFJQpo4RerVQeJB9lNbMjV9RSA5KPTjQqI='; style-src 'sha256-Bsuu/ijtsytPqmpSjKqJ7QYY7SxB4mxeTiNrSyZG/UM='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Guide patch inspector · Local CT</title>
 <style>
 :root {
@@ -214,6 +214,39 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
   button,select,input[type=number],.check {min-height:42px}
   #position {padding-block:12px}
 }
+#requests {grid-column:1/-1;border-top:1px solid var(--edge);--pending:#d6b7ff;min-width:0}
+#requests summary {cursor:pointer;font-weight:600;color:var(--key);padding:8px 0}
+#requests>summary {padding:10px 0 1px}
+#request-count {font:600 12px var(--mono);color:var(--pending);background:#352941;border-radius:5px;margin-left:6px;padding:4px 7px}
+.request-bar,#requests li {display:flex;align-items:center;gap:8px}
+.request-bar {flex-wrap:wrap;margin:10px 0 5px}
+#request-add {background:#d6b7ff;border-color:transparent;color:#211034}
+#request-add:disabled {background:#332b40;color:#d9c9ed;border-color:#554969;opacity:1}
+#request-add:enabled:hover {background:#e5cfff}
+#request-state {flex:1 1 184px;font-size:13px;color:#cfdede;overflow-wrap:anywhere}
+#request-state.warn {color:#ffd490}
+#requests .check {margin-left:auto;color:var(--pending)}
+#requests .check input {accent-color:var(--pending)}
+#request-sites {list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,178px),1fr));gap:7px;margin:10px 0}
+#requests li {gap:0;min-width:0}
+#requests li button:first-child {flex:1;text-align:left;font:12px var(--mono);border-radius:6px 0 0 6px}
+#requests li button[aria-current] {border-color:var(--pending);background:#392e47;color:#f5ebff}
+#requests li button+button {font-size:17px;border-radius:0 6px 6px 0;line-height:1;border-left:0;min-width:35px}
+#request-feedback {font-size:12px;color:var(--pending)}
+#request-meta,#request-id {overflow-wrap:anywhere}
+#request-xy {color:#cedeeb;font-weight:550;margin-top:3px}
+#request-range {margin-top:3px}
+#request-how {font-size:13px;color:#c6d6d5}
+#request-how summary {padding-bottom:0}
+#request-how p {margin-top:7px}
+#request-how code {font:12px/1.6 var(--mono);overflow-wrap:anywhere}
+#request-how .command {display:block;padding:9px;margin-top:8px;background:#0e1617;border-radius:6px;user-select:all;color:#deeeeb}
+@media(max-width:650px){
+  #request-state {flex-basis:100%;order:3}
+  #request-sites {grid-template-columns:repeat(auto-fill,minmax(min(100%,154px),1fr));gap:6px}
+  #requests li button:first-child {font-size:11px;padding-inline:5px}
+  #requests li button+button {min-width:44px}
+}
 </style>
 </head>
 <body class="single">
@@ -309,6 +342,30 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
         </div>
         <output id="probe-summary" aria-live="polite"></output>
       </div>
+      <details id="requests" hidden>
+        <summary>Request sections <span id="request-count"></span></summary>
+        <div class="request-bar">
+          <button id="request-add" aria-describedby="request-state request-xy" title="Press Enter on a focused en-face view to add its knot" disabled>Add probe</button>
+          <span id="request-state"></span>
+          <label class="check"><input id="request-marks" type="checkbox" checked>◇ Pending</label>
+        </div>
+        <p id="request-xy" class="small"></p>
+        <p id="request-range" class="small"></p>
+        <ol id="request-sites" aria-label="Requested sections in order"></ol>
+        <div class="request-bar">
+          <button class="accent" id="request-save" disabled>Download request</button>
+          <span id="request-feedback" role="status"></span>
+        </div>
+        <p class="small" id="request-meta"></p>
+        <details id="request-how">
+          <summary>How to render the requested sections</summary>
+          <p>First surface UUID · <code id="request-id"></code></p>
+          <p>Keep this review’s saved mesh first, even if you swap the displayed fits. Replace the sample paths, volume ID and new review directory below. Include up to three comparison meshes after the first or omit the bracketed part.</p>
+          <code class="command">vc_surface_from_corners --reslice proposal.tifxyz [other.tifxyz ...] --volume-uuid ID --ct CT --review NEW --sections-from guide-sections.json</code>
+          <p>Run locally with the matching CT. Open the new <code>ct.json</code> here. The command writes only this review file. The saved meshes stay unchanged.</p>
+          <p>The request contains the surface UUID, grid size and ordered grid locations. It includes no images or world coordinates.</p>
+        </details>
+      </details>
     </div>
     <aside id="native" aria-label="Native XY section">
       <div class="heading"><span class="step">02</span><h2>Native XY</h2><output id="plane"></output></div>
@@ -486,10 +543,11 @@ async function parsePacket(text,ticket){
       contours:s.contours.map(t=>contours(t,maxFace)),img:await decodeImage(s,'xy',XY,XY)});
     s.contours=null;
   }
-  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic};
+  const surfaceUUID=surfaceID(raw.surface_uuid)?raw.surface_uuid:null;
+  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic,surfaceUUID};
 }
 function release(){
-  data=null;
+  data=null;resetRequests();
   if(frame)cancelAnimationFrame(frame);
   frame=0;drag=null;hit=null;located=null;point={row:0,col:0};xy={x:160,y:160};
   faceView=null;xyView=view(XY);pair=[];
@@ -694,6 +752,7 @@ function drawSites(ctx,x,y,width,height){
   const occupied=[];
   const reserve=(u,v,r)=>occupied.push([u-r,v-r,u+r,v+r]);
   if($('probe').checked)reserve(x(point.col*2),y(point.row*2),19);
+  if(showPending())for(const p of pending)reserve(x(2*p.col),y(2*p.row),11);
   for(const {u,v,i} of sites){
     const r=i===section?10:4;
     drawMark(ctx,u,v,r,i===section?colors[2]:'#a8d7e1',true);
@@ -759,6 +818,7 @@ function draw(el,v,id){
     if($('probe').checked)drawMark(ctx,x(xy.x),y(xy.y),6,'#fff');
   }else{
     if($('sites').checked)drawSites(ctx,x,y,css,cssH);
+    if(showPending())drawPending(ctx,x,y);
     if($('probe').checked)drawMark(ctx,x(point.col*2),y(point.row*2),6,'#fff');
   }
   el.classList.toggle('zoomed',v.zoom>1);
@@ -861,7 +921,7 @@ function describe(){
   $('site-name').textContent=(s.label?s.label+' · ':'')+rc(s)+' · Z '+s.z;
   $('position').textContent=digits(section+1)+' / '+digits(sz);
   $('earlier').disabled=section===0;$('later').disabled=section===sz-1;
-  describeLocations();
+  describeLocations();describeRequest();
   for(const [i,button] of [...$('gallery').children].entries()){
     if(i===section)button.setAttribute('aria-current','true');
     else button.removeAttribute('aria-current');
@@ -955,6 +1015,130 @@ function displayMode(value){
   faces[1].hidden=value||pair.length===1;$('split').hidden=!value;
   schedule();
 }
+
+// A section request identifies the first mesh in the packet, independent
+// of the surfaces currently shown. The viewer itself never resamples CT.
+const surfaceID=id=>typeof id==='string'&&id.length===36&&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+const pending=[];
+const requesting=()=>!!data?.surfaceUUID&&$('requests').open;
+const showPending=()=>requesting()&&pending.length&&$('request-marks').checked;
+const same=(a,b)=>a.row===b.row&&a.col===b.col;
+const interior=p=>integer(p.row)&&integer(p.col)&&p.row>0&&p.row<data.rows-1&&p.col>0&&p.col<data.cols-1;
+function resetRequests(){
+  pending.length=0;
+  $('requests').hidden=true;
+  $('requests').open=$('request-how').open=false;
+  $('request-add').disabled=$('request-save').disabled=true;
+  $('request-add').textContent='Add probe';
+  for(const name of ['sites','range','meta','state','feedback','count','xy','id'])$('request-'+name).replaceChildren();
+}
+function setupRequests(){
+  if(!data.surfaceUUID)return;
+  $('requests').hidden=false;
+  $('request-marks').checked=true;
+  $('request-range').textContent='Pick a knot above or enter R1–'+(data.rows-2)+' and C1–'+(data.cols-2)+
+    ' (zero-based). Press Enter on the image to add.';
+  $('request-meta').textContent='First mesh · '+data.methods[0].name+' · '+data.surfaceUUID.slice(0,8)+
+    '…  ·  Switching scans clears the list.';
+  $('request-id').textContent=data.surfaceUUID;
+  renderRequests();
+}
+function requestDraft(){
+  const p={row:$('row').valueAsNumber,col:$('col').valueAsNumber};
+  const duplicate=pending.findIndex(site=>same(site,p));
+  let reason='';
+  if(!interior(p))reason='Use whole grid coordinates inside the outer border.';
+  else if(hit)reason='This contour marks a triangle center. Pick a knot on the flattened CT or enter coordinates.';
+  else if(duplicate>=0)reason='Already queued as '+digits(duplicate+1)+'.';
+  else if(pending.length>=12)reason='All 12 slots are full. Remove one to add another.';
+  return {p,reason};
+}
+function describeRequest(){
+  if(!data?.surfaceUUID)return;
+  const {p,reason}=requestDraft(),s=saved(),state=$('request-state');
+  const current=same(p,point);
+  $('request-feedback').textContent='';
+  $('request-add').disabled=!!reason;
+  $('request-add').textContent=interior(p)&&!hit?'Add '+rc(p):'Add probe';
+  state.classList.toggle('warn',!!reason);
+  state.textContent=reason||(!current?'Press Enter to move the probe.':
+    same(p,s)?'Include this saved location again.':'Request a new XY section at this knot.');
+  $('request-xy').textContent=(hit?'Current':same(point,s)?'Matching':'Nearest')+
+    ' saved XY '+digits(section+1)+' · '+rc(s)+(hit||same(point,s)?'':' · '+
+    Math.hypot(s.row-point.row,s.col-point.col).toFixed(1)+' grid steps from the probe.');
+  for(const [i,li] of [...$('request-sites').children].entries()){
+    const btn=li.firstChild;
+    if(same(pending[i],point))btn.setAttribute('aria-current','location');
+    else btn.removeAttribute('aria-current');
+  }
+}
+function renderRequests(){
+  const ticket=epoch,box=$('request-sites');
+  $('request-count').textContent=pending.length+' / 12';
+  $('request-save').disabled=!pending.length;
+  box.replaceChildren();
+  pending.forEach((p,i)=>{
+    const li=document.createElement('li'),jump=document.createElement('button'),remove=document.createElement('button');
+    const name=digits(i+1)+' · '+rc(p);
+    jump.textContent=name;remove.textContent='×';
+    jump.setAttribute('aria-label','Revisit request '+name);
+    remove.setAttribute('aria-label','Remove request '+name);
+    jump.onclick=()=>{
+      if(ticket!==epoch||pending[i]!==p)return;
+      $('probe').checked=true;
+      moveProbe(p.row,p.col,true);
+    };
+    remove.onclick=()=>{
+      if(ticket!==epoch||pending[i]!==p)return;
+      pending.splice(i,1);
+      renderRequests();describeRequest();
+      $('request-feedback').textContent='Removed '+rc(p)+'.';
+      (box.children[Math.min(i,pending.length-1)]?.lastChild||$('requests').querySelector('summary')).focus();
+    };
+    li.append(jump,remove);box.append(li);
+  });
+  schedule();
+}
+function addRequest(){
+  if(!requesting())return;
+  const {p,reason}=requestDraft();
+  if(reason){$('request-feedback').textContent=reason;return}
+  pending.push(p);
+  renderRequests();
+  moveProbe(p.row,p.col,true);
+  $('request-feedback').textContent='Added '+rc(p)+' as request '+digits(pending.length)+'.';
+}
+function saveRequests(){
+  if(!requesting()||!surfaceID(data.surfaceUUID)||!pending.length||pending.length>12||!pending.every(interior)||
+     pending.some((p,i)=>pending.findIndex(other=>same(other,p))!==i))return;
+  const request={format:'vc-guide-sections-v1',surface_uuid:data.surfaceUUID,shape:[data.rows,data.cols],
+    sites:pending.map(p=>[p.row,p.col])};
+  const anchor=document.createElement('a');
+  const url=URL.createObjectURL(new Blob([JSON.stringify(request)+'\n'],{type:'application/json'}));
+  anchor.href=url;anchor.download='guide-sections.json';
+  document.body.append(anchor);
+  try{
+    anchor.click();
+    $('request-feedback').textContent='Requested download of guide-sections.json · '+pending.length+' / 12.';
+  }finally{anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+}
+function drawPending(ctx,x,y){
+  ctx.beginPath();
+  for(const p of pending){
+    const u=x(2*p.col),v=y(2*p.row);
+    const radius=same(p,point)&&$('probe').checked?13:8;
+    ctx.moveTo(u,v-radius);ctx.lineTo(u+radius,v);
+    ctx.lineTo(u,v+radius);ctx.lineTo(u-radius,v);ctx.closePath();
+  }
+  ctx.strokeStyle='#100719';ctx.lineWidth=4;ctx.stroke();
+  ctx.strokeStyle='#d6b7ff';ctx.lineWidth=2;ctx.stroke();
+}
+$('requests').ontoggle=()=>{describeRequest();schedule()};
+$('request-add').onclick=addRequest;
+$('request-save').onclick=saveRequests;
+$('request-marks').onchange=schedule;
+
 function openCase(){
   const {rows,cols,methods}=data,single=methods.length===1;
   pair=single?[0]:[0,1];section=0;
@@ -974,6 +1158,7 @@ function openCase(){
   }
   for(const id of ['line-a','line-b','probe','sites'])$(id).checked=true;
   $('contrast').value='1';$('divider').value=50;
+  setupRequests();
   $('workspace').hidden=false;
   gallery();displayMode(!single&&innerWidth<545);selectSection(0);
 }
@@ -1038,6 +1223,9 @@ function wireCanvas(el){
     if(!data||e.ctrlKey||e.altKey||e.metaKey)return;
     const v=camera(),d=e.shiftKey?10:1;
     const move={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+    if(el!==native&&e.key==='Enter'&&requesting()){
+      e.preventDefault();if(!e.repeat)addRequest();return;
+    }
     if(move){
       const [x,y]=move;
       if(el===native){
@@ -1073,8 +1261,15 @@ $('locate-b').onclick=()=>locate(1);
 $('center').onclick=()=>moveProbe((data.rows-1)/2,(data.cols-1)/2,true);
 for(const id of ['row','col']){
   const input=$(id);
+  input.oninput=()=>{if(requesting())describeRequest()};
   input.onchange=()=>{
     if(!data)return;
+    if(requesting()){
+      const {p}=requestDraft();
+      if(knot(p.row,data.rows)&&knot(p.col,data.cols))moveProbe(p.row,p.col,true);
+      else describeRequest();
+      return;
+    }
     const n=input.valueAsNumber;
     if(!knot(n,id==='row'?data.rows:data.cols)){input.value=Math.round(point[id]);return}
     moveProbe(id==='row'?n:point.row,id==='col'?n:point.col,true);

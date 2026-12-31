@@ -6,6 +6,7 @@
 #include "CornerChart.hpp"
 #include "CornerSections.hpp"
 #include "GuidePatchSections.hpp"
+#include "GuidePatchFit.hpp"
 
 #include <opencv2/core.hpp>
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
@@ -445,14 +446,14 @@ vcr::tifxyz::Surface fitSurface(
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
     const bool four = !chart.wide && anchors.size() == 4;
     const int h = chart.rows, w = chart.cols;
+    if (options.keepFits && (!chart.wide || !options.compareGuides || !inspection))
+        throw std::invalid_argument("--keep-fits requires a guide patch comparison review");
     if (chart.wide) {
         if (options.pathConsensus || options.comparePaths || options.editable)
             throw std::invalid_argument("a guide patch cannot use corner paths or edits");
         if ((inspection || options.compareGuides) && !options.sections)
             throw std::invalid_argument("a guide patch review requires CT sections");
-        if (options.guideFit != GuideFit::Global && options.guideFit != GuideFit::Joint &&
-            options.guideFit != GuideFit::Guarded && options.guideFit != GuideFit::Blend)
-            throw std::invalid_argument("unknown guide fit");
+        guideInfo(options.guideFit);
     } else if (options.guideFit != GuideFit::Global || options.compareGuides) {
         throw std::invalid_argument("guide fit selection requires a rectangular guide patch");
     }

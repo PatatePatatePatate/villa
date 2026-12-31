@@ -280,8 +280,8 @@ translated frame local to the packet.
 Use `--guide-fit joint` to save a path-based estimate. The default,
 `--guide-fit global`, uses the continuous phase estimate. The optional
 `--compare-guides` switch renders both on the same physical CT sections.
-Only the chosen estimate becomes `proposal.tifxyz`. To save the other one,
-select it explicitly and use a new directory.
+Only the chosen estimate becomes `proposal.tifxyz`. To keep both estimates
+for later inspection, add `--keep-fits`.
 
 ```sh
 build/bin/vc_surface_from_corners \
@@ -353,6 +353,63 @@ With four views, the reported disagreement at each vertex is the largest
 of the six pairwise XYZ distances. The command summarizes this field by
 its mean, maximum and peak position. Choosing another primary estimate can
 change the XY plane. Use the same packet for a fixed-plane comparison.
+
+### Return to a saved fit for different CT sections
+
+If the nearest saved section misses a suspicious region, select a knot in
+the flattened view. Expand **Request sections** and add the probe, or press
+Enter with the image focused. Move with the arrow keys (Shift moves ten
+steps). Add up to twelve distinct interior knots in the desired order.
+**Download request** saves `guide-sections.json`. Keep it with the original
+proposal. Clear or replace the review only after saving your list.
+
+Run `--reslice` with the original rectangular guide mesh and its registered
+CT. For the `patch-review` example above, use a fresh destination.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --reslice patch-review/proposal.tifxyz \
+  --volume-uuid 20250728152254 --ct /path/to/registered-ct.zarr \
+  --sections-from guide-sections.json --review next-sections
+```
+
+Open `next-sections/ct.json` in the same inspector. This command writes only
+that file. It leaves the original fitted mesh and its UUID unchanged. It
+needs neither points nor M7. To choose knots on the command line, replace
+`--sections-from guide-sections.json` with e.g. `--section-at 46 32
+--section-at 87 154`. The only other option is `--cache-mib`. Use the same
+verified level-zero CT even if the original fit was saved with `--output`.
+
+To revisit a comparison, add `--keep-fits` **during the initial fit**
+alongside `--compare-guides`, `--ct`, `--sections` and `--review`. The
+selected surface is still `proposal.tifxyz`. Each other method gets its
+own complete, unreviewed surface in the same directory. For example, a
+Blend comparison saved to `grid-review` can be inspected again with
+
+```sh
+build/bin/vc_surface_from_corners \
+  --reslice grid-review/proposal.tifxyz grid-review/global.tifxyz \
+            grid-review/joint.tifxyz grid-review/guarded.tifxyz \
+  --volume-uuid 20250728152254 --ct /path/to/registered-ct.zarr \
+  --section-at 46 32 --section-at 87 154 --review compare-again
+```
+
+Provide one to four meshes with distinct methods and UUIDs. All must
+cover the same ordered guide grid on the same scan. The first mesh sets
+the physical XY planes. Keep that mesh first for a downloaded request,
+even if you changed the displayed pair or swapped A and B. Use explicit
+positions to choose a different primary mesh. Omitting methods can change
+the common 16-bit display window.
+
+A request holds four fields, `format` (`vc-guide-sections-v1`),
+`surface_uuid`, `shape` (rows and columns) and `sites` (ordered zero-based
+row and column pairs). It contains no images or world coordinates. Requests
+from a different surface or shape are rejected. The UUID identifies the
+first mesh, so keep its contents unchanged. Reopening checks the masks,
+scale, dimensions, guides, face orientations and recorded volume ID. New
+fits also record the source array shape and any available voxel spacing in
+`guide_source`. Verify registration yourself when metadata is missing.
+Use unmodified, local guide exports and keep the request and images private.
 
 ## Review the proposal
 

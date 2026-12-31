@@ -4,7 +4,7 @@ include_guard(GLOBAL)
 function(vc_add_corner_app)
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     add_executable(vc_surface_from_corners
-        "${src}/../vc_surface_from_corners.cpp" "${src}/CornerPoints.cpp"
+        "${src}/../vc_surface_from_corners.cpp" "${src}/CornerPoints.cpp" "${src}/GuidePatchReslice.cpp"
         "${src}/CornerPhase.cpp" "${src}/CornerSurface.cpp" "${src}/CornerSections.cpp"
         "${src}/GuidePatchSections.cpp" "${src}/GuidePatchFit.cpp" "${src}/CornerStitch.cpp" "${src}/CornerBlend.cpp")
     target_link_libraries(vc_surface_from_corners PRIVATE
@@ -48,4 +48,5 @@ function(vc_add_corner_tests)
             INCLUDES "${src}"
             LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
     endforeach()
+    target_sources(test_corner_sections PRIVATE "${src}/GuidePatchReslice.cpp")
 endfunction()
