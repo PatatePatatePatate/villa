@@ -237,6 +237,49 @@ TEST_CASE("A single hard edge outweighs the cost of moving the smaller region")
     CHECK_THROWS_AS(solveOptimalSurfaceGrid(1, 2, 2, costs.data(), valid.data(), opts, pins), std::invalid_argument);
 }
 
+TEST_CASE("A seam conflicting with a later pin is retried without losing the global constraint")
+{
+    constexpr int H = 4, W = 6, K = 5;
+    std::vector<float> costs(H * W * K, 0.0f);
+    for (int i = 0; i < H * W; ++i) {
+        costs[i * K] = -1.0f;
+    }
+    std::vector<uint8_t> valid(H * W, 1);
+    std::vector<int32_t> pins(H * W, -1);
+    pins[2] = 4;
+    GridSolveOptions opts;
+    opts.max_step_delta = 1;
+    opts.smooth_weight = 0.08f;
+    opts.tile_size = 2;
+    opts.tile_overlap = 0;
+    const std::vector<std::pair<int, int>> components{{0, 3}, {3, 6}};
+    valid[W + 2] = 0;
+    const auto solve = [&]() {
+        return solveOptimalSurfaceGrid(H, W, K, costs.data(), valid.data(), opts, pins.data(), components);
+    };
+
+    // The first tile prefers zero. Its right seam cannot be adjacent to
+    // label four in the next tile. The component boundary isolates column 3.
+    const std::vector<int32_t> expected{
+        2, 3,  4, 0, 0, 0,
+        1, 2, -1, 0, 0, 0,
+        0, 1,  0, 0, 0, 0,
+        0, 0,  0, 0, 0, 0};
+    CHECK(solve() == expected);
+
+    // Clamp a halo to the remaining extent before adding it. A positive
+    // overlap up to INT_MAX must have the same effect as the full extent.
+    opts.tile_overlap = std::max(H, W);
+    const auto full = solve();
+    opts.tile_overlap = std::numeric_limits<int>::max();
+    CHECK(solve() == full);
+    opts.tile_overlap = 0;
+
+    // Invalid unary costs must still fail, even at a pinned vertex.
+    costs[2 * K] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(solve(), std::invalid_argument);
+}
+
 TEST_CASE("2. Multi-sheet trap: stays locked on true sheet across hole while greedy jumps")
 {
     constexpr int H = 20;

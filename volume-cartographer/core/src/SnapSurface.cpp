@@ -869,23 +869,23 @@ std::vector<int32_t> solveOptimalSurfaceGrid(
 
     // Tiled solve with deterministic seam pinning and overlap halo.
     const int overlap = std::max(0, options.tile_overlap);
-    const int tiles_y = (height + tile_size - 1) / tile_size;
-    const int tiles_x = (width + tile_size - 1) / tile_size;
+    const int tiles_y = 1 + (height - 1) / tile_size;
+    const int tiles_x = 1 + (width - 1) / tile_size;
     bool had_unpinned_fallback = false;
 
     for (int ty = 0; ty < tiles_y; ++ty) {
         const int r0 = ty * tile_size;
-        const int r1 = std::min(height, r0 + tile_size);
+        const int r1 = r0 + std::min(tile_size, height - r0);
         for (int tx = 0; tx < tiles_x; ++tx) {
             const int c0 = tx * tile_size;
-            const int c1 = std::min(width, c0 + tile_size);
+            const int c1 = c0 + std::min(tile_size, width - c0);
 
             // Include a 1-pixel border on top/left (if already solved) to pin the seam,
             // plus full lookahead halo on bottom/right.
             const int hr0 = (r0 > 0) ? (r0 - 1) : 0;
             const int hc0 = (c0 > 0) ? (c0 - 1) : 0;
-            const int hr1 = std::min(height, r1 + overlap);
-            const int hc1 = std::min(width, c1 + overlap);
+            const int hr1 = r1 + std::min(overlap, height - r1);
+            const int hc1 = c1 + std::min(overlap, width - c1);
             const int sh = hr1 - hr0;
             const int sw = hc1 - hc0;
 
