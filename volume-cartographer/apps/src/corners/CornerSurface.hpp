@@ -26,6 +26,7 @@ struct CornerOptions {
     bool comparePaths = false;  // Also inspect the other estimator on the same samples.
     bool sections = false;      // Local XY slices and flattened CT in the same window.
     bool editable = false;      // An 81 x 81 four-corner CT review for depth corrections.
+    bool assisted = false;      // Also allow noisy observations. The active receipt selects the method.
     bool confirmLargeShift = false;
     std::optional<nlohmann::json> corrections; // Complete set, relative to the original phase fit.
 };

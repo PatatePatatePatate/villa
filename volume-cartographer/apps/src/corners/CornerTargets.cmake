@@ -17,10 +17,12 @@ function(vc_add_corner_tests)
         SOURCES "${tests}/test_corner_points.cpp" "${src}/CornerPoints.cpp"
         INCLUDES "${src}"
         LIBS doctest::doctest vc_object_store::vc_geometry)
-    vc_add_test(NAME test_corner_depths
-        SOURCES "${tests}/test_corner_depths.cpp"
-        INCLUDES "${src}"
-        LIBS doctest::doctest)
+    foreach(target test_corner_depths test_corner_assisted)
+        vc_add_test(NAME ${target}
+            SOURCES "${tests}/${target}.cpp"
+            INCLUDES "${src}"
+            LIBS doctest::doctest)
+    endforeach()
     vc_add_test(NAME test_corner_phase
         SOURCES "${tests}/test_corner_phase.cpp" "${src}/CornerPhase.cpp"
         INCLUDES "${src}"

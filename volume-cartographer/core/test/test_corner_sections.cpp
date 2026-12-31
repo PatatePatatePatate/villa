@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "CornerSurface.hpp"
+#include "CornerAssisted.hpp"
 #include "CornerSections.hpp"
 #include "support/TempDir.hpp"
 
@@ -376,6 +377,77 @@ TEST_CASE("Editable CT review binds the original profiles and applies all correc
     CHECK_THROWS_AS((void)surfaceFromCorners(scan.corners, *scan.m7.array, scan.options,
                                              &after, scan.m7.array.get()), std::invalid_argument);
     scan.options.comparePaths = true;
+    CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
+}
+
+TEST_CASE("An assisted review applies noisy measurements using the original displayed M7")
+{
+    Scan scan(81, 81);
+    CornerInspection before, after;
+    scan.options.assisted = true;
+    CHECK_THROWS_AS((void)scan.fit(before), std::invalid_argument);
+    scan.options.editable = true;
+    scan.options.sections = true;
+    const auto original = scan.fit(before);
+    CHECK(before.editing.at("assistance") == true);
+    CHECK(before.editing.at("mode") == "assisted");
+    CHECK(before.editing.at("clicks").empty());
+    CHECK(before.sections.at("fits").size() == 1);
+
+    // A conflicting reading beside two consistent ones should be downweighted.
+    const std::array<DepthClick, 3> clicks{{{40, 40, 2}, {40, 42, -24}, {40, 44, 2.25}}};
+    Json points = Json::array();
+    for (const auto& p : clicks) {
+        points.push_back({{"id", "k" + std::to_string(p.col)}, {"row", p.row},
+                          {"col", p.col}, {"depth", p.depth}});
+    }
+    scan.options.corrections = Json{{"format", "vc-corner-edits-v1"}, {"mode", "assisted"},
+        {"base_sha256", before.editing.at("base_sha256")}, {"clicks", points}};
+    scan.options.assisted = false;
+    CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
+    CHECK(after.editing.is_null());
+    scan.options.assisted = true;
+    scan.options.confirmLargeShift = true;
+    const auto proposed = scan.fit(after);
+    const auto expected = estimateDepthClicks(before.offsets, before.m7, clicks);
+    CHECK(after.offsets == expected.offsets);
+    CHECK(after.m7 == before.m7);
+    CHECK(after.ct == before.ct);
+    CHECK(after.editing.at("baseline_offsets") == before.offsets);
+    CHECK(after.editing.at("clicks") == points);
+    CHECK(after.editing.at("mode") == "assisted");
+    CHECK(after.editing.at("assistance") == true);
+    CHECK_FALSE(after.editing.contains("broad_noise_probability"));
+    const auto& meta = proposed.metadata().extra;
+    CHECK(meta.at("method") == "four-corner-assisted-v1");
+    CHECK(meta.at("review_status") == "unreviewed");
+    const auto& detail = meta.at("corner_fit").at("editing");
+    CHECK(detail.at("broad_noise_probability") == expected.suspicious);
+    CHECK(detail.at("clipped_vertices") == expected.clipped);
+    REQUIRE(expected.suspicious.size() == clicks.size());
+    CHECK(expected.suspicious[1] > .5);
+    CHECK(std::abs(after.offsets[40 * 81 + 42] + 24) > 10);
+    checkFit(after.sections, 0, "assisted", proposed);
+    checkFit(after.sections, 1, "phase", original);
+    CHECK(after.sections.at("edit_cells").size() == 3);
+
+    // Switching the inspector to fixed mode is explicit in the receipt.
+    auto& receipt = *scan.options.corrections;
+    receipt["mode"] = "fixed";
+    receipt["clicks"] = Json::array({points.at(0)});
+    const auto fixed = scan.fit(after);
+    CHECK(after.editing.at("mode") == "fixed");
+    CHECK(after.editing.at("assistance") == true);
+    CHECK(after.offsets[40 * 81 + 40] == 2);
+    checkFit(after.sections, 0, "fixed", fixed);
+    receipt["mode"] = "assisted";
+    receipt["clicks"] = Json::array();
+    const auto reset = scan.fit(after);
+    CHECK(reset.xyz() == original.xyz());
+    CHECK(after.sections.at("fits").size() == 1);
+    CHECK_FALSE(after.sections.contains("edit_cells"));
+    CHECK(after.editing.at("mode") == "assisted");
+    receipt["mode"] = "automatic";
     CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
 }
 

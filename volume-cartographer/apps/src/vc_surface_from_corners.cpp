@@ -108,6 +108,7 @@ int main(int argc, char** argv)
         ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
         ("sections", po::bool_switch(&options.sections), "Add registered CT slices and flattened images to --review")
         ("editable", po::bool_switch(&options.editable), "Enable four-corner CT editing on an 81 x 81 phase review")
+        ("assisted", po::bool_switch(&options.assisted), "Enable noisy depth estimates and suggestions with --editable")
         ("corrections", po::value<std::string>(), "Apply a complete inspector JSON edit list with --editable")
         ("confirm-large-shift", po::bool_switch(&options.confirmLargeShift),
             "Acknowledge possible layer changes for edits that shift any depth by 6 voxels or more")
@@ -133,6 +134,8 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
             throw std::invalid_argument("supply a distinct CT directory with --review only");
+        if (options.assisted && !options.editable)
+            throw std::invalid_argument("--assisted requires --editable");
         if (options.editable && (guideGrid || options.pathConsensus || options.comparePaths ||
                                  ct.empty() || review.empty()))
             throw std::invalid_argument("--editable requires a four-corner phase fit with --review and --ct");

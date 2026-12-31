@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UEyvHyadYRpc9nzHjFSkYYNF7eUX/r5PsBV4FdwDuYs=' 'sha256-bKc3ooJLRK8uzmox2hqFF2xRsaBMT9lHwuYdkcKwUas='; style-src 'sha256-FhSj6sVwBA6/dBpXukPQ00MVRubG5v0asIU8UENUaHY='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Nlw4oQSv13nDV6CZe6FxYsFt+S4VCC05846s37EWPTo=' 'sha256-Fs6EJfFMS9vh0f91rJgvshlOocX7QBce1Dom6HGYwHg='; style-src 'sha256-EwChwBOwriK+bDBkeC3Vz01Cj5ElIvzWR38706hJE9c='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Sheet inspector · Four corners or nine guides</title>
 <style>
 :root {
@@ -354,6 +354,24 @@ summary { font-weight: 600; width: fit-content }
   #edit-depth { flex: 1 }
 }
 
+#edit-mode-panel { border-bottom: 1px solid #c9ded6; margin-bottom: 10px; padding-bottom: 10px }
+#edit-modes { display: flex; padding: 3px; margin: 0; gap: 2px; border: 0; border-radius: 9px; background: #e0eee8 }
+#edit-modes label { display: flex; align-items: center; gap: 5px; padding: 7px 10px; border-radius: 6px; cursor: pointer }
+#edit-modes input { accent-color: var(--accent); margin: 0 }
+#edit-modes label:has(:checked) { background: white; color: var(--accent); font-weight: 650 }
+#edit-modes:disabled { opacity: .65 }
+#edit-method { flex: 1 1 270px; margin-inline: 5px }
+#edit-next { border-color: #93c1b6; color: var(--accent) }
+#edit-audit:empty { display: none }
+#edit-audit.warn, #edit-list .suspect { background: #ffefd5; color: #773511; border-color: #d78a3b }
+#edit-audit { padding: 5px 9px; border-radius: 6px; font-weight: 620 }
+#edit-list .suspect[aria-pressed=true] { background: #7a330c; color: white }
+#edit-measured span { color: #70418b; font-size: 15px }
+.measurements polygon { fill: #793b99; stroke: white; stroke-width: 1.7 }
+.measurements .suspect { fill: #992909; stroke: #ffd273; stroke-width: 2 }
+#edit-points circle.suspect { fill: #8d2b09; stroke: #ffd273; stroke-width: 2.5 }
+#edit-explanation { color: #495c60 }
+@media (pointer:coarse) { #edit-modes label { min-height: 44px } }
 </style>
 </head>
 <body>
@@ -460,6 +478,10 @@ summary { font-weight: 600; width: fit-content }
         <svg aria-hidden="true" viewBox="0 0 22 12"><line x1="1" y1="8" x2="21" y2="4" stroke="#942773" stroke-width="2.5" stroke-dasharray="6 3"/></svg>
         <span id="alternative-name"></span>
       </label>
+      <label class="toggle" id="edit-measured" hidden>
+        <input id="edit-show-measured" type="checkbox" checked>
+        <span aria-hidden="true">◆</span> Measured
+      </label>
       <label class="toggle" id="edit-toggle" hidden>
         <input id="edit-show" type="checkbox" checked>
         <svg aria-hidden="true" viewBox="0 0 22 12"><line x1="1" y1="6" x2="21" y2="6" stroke="#ad5111" stroke-width="2.6" stroke-dasharray="3 2"/></svg>Preview
@@ -528,6 +550,18 @@ summary { font-weight: 600; width: fit-content }
       </div>
     </aside>
     <section id="edit-bar" hidden aria-label="CT depth correction">
+      <div id="edit-mode-panel" hidden>
+        <div class="row wrap">
+          <fieldset id="edit-modes" aria-describedby="edit-method">
+            <legend class="sr">Correction model</legend>
+            <label><input id="edit-fixed" type="radio" name="model" value="fixed" autocomplete="off">Fixed</label>
+            <label><input id="edit-assisted" type="radio" name="model" value="assisted" autocomplete="off">Assisted</label>
+          </fieldset>
+          <span id="edit-method"></span>
+          <button type="button" id="edit-next" hidden></button>
+        </div>
+        <p id="edit-audit" role="status"></p>
+      </div>
       <div class="row wrap">
         <button type="button" id="edit-pick" aria-pressed="false">Pick in CT</button>
         <label id="edit-vertex" for="edit-depth"></label>
@@ -564,10 +598,13 @@ summary { font-weight: 600; width: fit-content }
       </div>
     </div>
     <div id="edit-list" class="row wrap" role="group" aria-label="Select a correction"></div>
+    <p id="edit-explanation" hidden>Diamonds mark measured depths. “Weak” estimates how likely the model considers a measurement
+      imprecise. Amber markers flag probabilities of at least 50%. Even a low value cannot confirm the sheet.
+      Suggestions target uncertainty reduction. You can choose any allowed point. Assisted depths are clipped at ±42 voxels.</p>
     <p id="edit-risk" role="status" hidden></p>
     <p id="edit-report" role="status"></p>
     <p>Only the source ID, mode and full point list are exported. An empty list restores the original fit.
-      Repeat the same <code>--editable</code> command with <code>--corrections FILE --review NEW</code>.
+      Repeat the same <code id="edit-options">--editable</code> command with <code>--corrections FILE --review NEW</code>.
       The native tool must still check the mesh faces. Inspect the new review in CT.</p>
   </section>
   <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. <span id="pin-help"></span>
@@ -670,16 +707,9 @@ const clickIndex = p => p.row*81+p.col;
 const interior = i => Number.isInteger(i) && i >= 16 && i <= 64;
 const quarter = v => Number.isFinite(v) && Math.abs(v) <= 42 && Number.isInteger(v*4);
 
-function fixedPreview(base, clicks) {
-  if (!clicks.length) return base;
-  const pins = [0,80,6480,6560].map(k => ({row:Math.floor(k/81),col:k%81,depth:0}))
-    .concat([...clicks].sort((a,b) => clickIndex(a)-clickIndex(b)));
-  const kernel = (r,c,p) => Math.exp(-((r-p.row)**2+(c-p.col)**2)/512);
-  const a = pins.map(p => pins.map(q => kernel(p.row,p.col,q)));
-  const norm = Math.max(...a.map(row => row.reduce((sum,v) => sum+v,0)));
-  const n = pins.length;
-  // Factor the symmetric kernel matrix. Check its infinity condition number
-  // even when the requested depths happen to agree with the baseline.
+// In-place Cholesky factorisation for positive definite systems of order ≤9.
+function factor(a) {
+  const n=a.length;
   for (let i=0; i<n; ++i) {
     for (let j=0; j<=i; ++j) {
       for (let k=0; k<j; ++k) a[i][j] -= a[i][k]*a[j][k];
@@ -697,6 +727,20 @@ function fixedPreview(base, clicks) {
     }
     return rhs;
   }
+  return solve;
+}
+
+function fixedPreview(base, clicks) {
+  if (!clicks.length) return base;
+  const pins = [0,80,6480,6560].map(k => ({row:Math.floor(k/81),col:k%81,depth:0}))
+    .concat([...clicks].sort((a,b) => clickIndex(a)-clickIndex(b)));
+  const kernel = (r,c,p) => Math.exp(-((r-p.row)**2+(c-p.col)**2)/512);
+  const a = pins.map(p => pins.map(q => kernel(p.row,p.col,q)));
+  const norm = Math.max(...a.map(row => row.reduce((sum,v) => sum+v,0)));
+  const n = pins.length;
+  // Factor the symmetric kernel matrix. Check its infinity condition number
+  // even when the requested depths happen to agree with the baseline.
+  const solve=factor(a);
   for (let i=0; i<n; ++i) {
     const column = solve(pins.map((_,j) => Number(i===j)));
     requireReview(norm*column.reduce((sum,v) => sum+Math.abs(v),0) <= 1e8,
@@ -719,6 +763,181 @@ function fixedPreview(base, clicks) {
   return result;
 }
 
+// Assisted fitting uses the original scaffold normal and four exact corners.
+// The observations are noisy absolute depths. Keep all intermediate operations
+// in double precision, including the byte-to-score conversion.
+const assistNoise = 2+1/192;
+const chartCorners = [0,80,6480,6560];
+const dot = (a,b) => a.reduce((sum,v,i) => sum+v*b[i],0);
+const distance2 = (i,j) => (Math.floor(i/81)-Math.floor(j/81))**2+(i%81-j%81)**2;
+
+function supportScale(base,m7) {
+  // Separable Gaussian, sigma 9 vertices, truncated at four sigma. Reflect
+  // about the outside half-pixel edges, matching the native boundary rule.
+  const g = Array.from({length:37},(_,i) => Math.exp(-(i*i)/162));
+  const sum = g.reduce((s,v,i) => s+(i ? 2*v : v),0);
+  const weights = g.map(v => v/sum);
+  const reflect = i => i<0 ? -1-i : i>80 ? 161-i : i;
+  let gap = Float64Array.from(base,(v,i) => {
+    const z=v+ZERO, j=Math.floor(z), f=z-j, k=DEPTH*i+j;
+    return 1-((1-f)*(m7[k]/255)+f*(m7[k+1]/255));
+  });
+  for (const step of [81,1]) {
+    const smooth = new Float64Array(gap.length);
+    for (let i=0; i<gap.length; ++i) {
+      const t = Math.floor(i/step)%81;
+      let s=gap[i]*weights[0];
+      for (let k=36; k>0; --k)
+        s += weights[k]*(gap[i+(reflect(t-k)-t)*step]+gap[i+(reflect(t+k)-t)*step]);
+      smooth[i]=s;
+    }
+    gap=smooth;
+  }
+  const mean = Math.min(1,Math.max(0,gap.reduce((s,v) => s+v,0)/gap.length));
+  return gap.map(v => .82+7*(.9*mean+.1*v));
+}
+
+// Condition each spatial kernel on the corners before mixing. This lookup
+// table contains grid geometry only and is identical across all input files.
+let chartKernel;
+function spatialKernel(width) {
+  const kernel = Float64Array.from({length:12801},(_,d) => Math.exp(-d/(2*width*width)));
+  const atCorners = i => chartCorners.map(j => kernel[distance2(i,j)]);
+  const solve = factor(chartCorners.map(atCorners));
+  const basis = Array.from({length:6561},(_,i) => atCorners(i));
+  const projection = basis.map(v => solve(v.slice()));
+  return (i,j) => kernel[distance2(i,j)] - dot(basis[i],projection[j]);
+}
+
+function assistedPrior(base,m7) {
+  if (!chartKernel) {
+    const broad=spatialKernel(22), fine=spatialKernel(11);
+    chartKernel = (i,j) => .87*broad(i,j)+.13*fine(i,j);
+  }
+  const scale=supportScale(base,m7);
+  for (const i of chartCorners) scale[i]=0;
+  return (i,j) => chartKernel(i,j)*(scale[i]*scale[j]);
+}
+
+// Average over three patch scales and all 2^n subsets assigned the wider
+// noise model. Retain the covariance between mixture means for planning.
+function posterior(gram,y) {
+  const n=y.length, components=[];
+  const weak = (mask,i) => (mask>>i)&1;
+  for (const [scale,prior] of [[.55,.55],[1.2,.37],[3.8,.08]]) {
+    const s=scale**2;
+    for (let mask=0; mask<1<<n; ++mask) {
+      const a=gram.map((line,i) => line.map((v,j) =>
+        s*v + (i===j ? weak(mask,i) ? 100 : assistNoise : 0)));
+      const solve = factor(a);
+      const precision = y.map((_,i) => solve(y.map((_,j) => Number(i===j))));
+      const beta=solve(y.slice());
+      let broad=0, logDet=0;
+      for (let i=0; i<n; ++i) {
+        broad += weak(mask,i);
+        logDet += 2*Math.log(a[i][i]);
+      }
+      const log=Math.log(prior)+broad*Math.log(.05/.95)-.5*(dot(beta,y)+logDet);
+      components.push({mask,s,log,precision,coeff:beta.map(v => v*s)});
+    }
+  }
+  const max = Math.max(...components.map(c => c.log));
+  const total = components.reduce((sum,c) => sum+Math.exp(c.log-max),0);
+  const mean=y.map(() => 0), warning=mean.slice(), info=mean.map(() => mean.slice());
+  let scale=0;
+  for (const c of components) {
+    c.weight=Math.exp(c.log-max)/total;
+    scale += c.weight*c.s;
+    for (let i=0; i<n; ++i) {
+      mean[i] += c.weight*c.coeff[i];
+      warning[i] += c.weight*weak(c.mask,i);
+    }
+  }
+  for (const c of components) {
+    const center=c.coeff.map((v,i) => v-mean[i]);
+    for (let i=0; i<n; ++i)
+      for (let j=0; j<n; ++j)
+        info[i][j] += c.weight*(c.precision[i][j]*c.s**2-center[i]*center[j]);
+  }
+  return {mean,info,scale,warning};
+}
+
+function assistedPreview(base,prior,clicks,plan=false) {
+  // Canonical fit order. Warnings and the exchange plan follow input order.
+  const tried=clicks.map(clickIndex);
+  const pins=tried.slice().sort((a,b) => a-b);
+  const fields=pins.map(j => Float64Array.from(base,(_,i) => prior(i,j)));
+  const gram=pins.map(i => fields.map(f => f[i]));
+  const y=pins.map(i => clicks[tried.indexOf(i)].depth-base[i]);
+  const {mean,info,scale,warning}=posterior(gram,y);
+  const values=Float32Array.from(base);
+  let clipped=0;
+  for (let i=0; i<values.length; ++i) {
+    let delta=0;
+    for (let j=0; j<pins.length; ++j) delta += fields[j][i]*mean[j];
+    const v=base[i]+delta;
+    requireReview(Number.isFinite(v),'Unstable assisted fit.');
+    if (Math.abs(v)>42) ++clipped;
+    values[i]=Math.max(-42,Math.min(42,v));
+  }
+  for (const i of chartCorners) values[i]=0;
+  const next=plan && pins.length<5 ? suggestPoint(prior,tried,fields,info,scale) : null;
+  return {values,warning:tried.map(i => warning[pins.indexOf(i)]),clipped,next};
+}
+
+// Compare expected reduction in posterior standard deviation on a 20×20
+// area grid. Exchange one position at a time in the remaining five-point plan.
+function suggestPoint(prior,pins,fields,info,scale) {
+  const grid=(start,n) => Array.from({length:n*n},(_,k) =>
+    (start+4*Math.floor(k/n))*81 + start+4*(k%n));
+  const pool=grid(16,13), area=grid(2,20);
+  function covarianceRow(i) {
+    const row=fields.map(f => f[i]);
+    const weight=info.map(col => dot(col,row));
+    return j => {
+      let v=scale*prior(i,j);
+      for (let k=0; k<weight.length; ++k) v -= weight[k]*fields[k][j];
+      return v;
+    };
+  }
+  const rows=area.map(covarianceRow);
+  const variance=rows.map((row,i) => Math.max(0,row(area[i])));
+  const cross=rows.map(row => pool.map(row));
+  const gram=pool.map(i => pool.map(covarianceRow(i)));
+  const separation=pool.map(i => 1-Math.exp(-Math.min(...pins.map(j => distance2(i,j)))/200));
+  function utility(plan) {
+    const solve=factor(plan.map(i => plan.map(j => gram[i][j]+(i===j ? assistNoise : 0))));
+    const basis=gram.map(line => plan.map(j => line[j]));
+    const divisor=basis.map((v,j) => Math.max(0,gram[j][j]-dot(solve(v.slice()),v))+assistNoise);
+    const scores=pool.map(() => 0);
+    for (let i=0; i<area.length; ++i) {
+      const reduced=plan.map(j => cross[i][j]);
+      const a=solve(reduced.slice());
+      const current=Math.max(0,variance[i]-dot(a,reduced));
+      const before=Math.sqrt(current);
+      for (let j=0; j<pool.length; ++j) {
+        const cov=cross[i][j]-dot(a,basis[j]);
+        scores[j] += before-Math.sqrt(Math.max(0,current-cov*cov/divisor[j]));
+      }
+    }
+    return scores.map((s,i) => pins.includes(pool[i]) || plan.includes(i) ? -Infinity : s*separation[i]);
+  }
+  function choose(scores) {
+    const best=Math.max(...scores);
+    const first=scores.findIndex(s => Math.abs(s-best)<=1e-10+1e-12*Math.abs(best));
+    requireReview(first>=0,'No stable next point.');
+    return first;
+  }
+  const score=utility([]);
+  const plan=[[40,40],[20,20],[60,60],[20,60],[60,20]].map(([r,c]) => pool.indexOf(r*81+c));
+  for (const p of pins) {
+    const distances=plan.map(i => distance2(pool[i],p));
+    plan.splice(distances.indexOf(Math.min(...distances)),1);
+  }
+  for (let i=0; i<plan.length; ++i) plan[i]=choose(utility(plan.filter((_,k) => i!==k)));
+  const winner=pool[plan[choose(plan.map(i => score[i]))]];
+  return {row:Math.floor(winner/81),col:winner%81};
+}
 function changes(base, values) {
   let peak=0, at=0, large=0;
   for (let i=0; i<base.length; ++i) {
@@ -729,14 +948,17 @@ function changes(base, values) {
   return {peak,at,large};
 }
 
-function readEditing(data, saved, fixed) {
+function readEditing(data, saved, fixed, m7) {
   function exact(obj, keys) {
     return obj && typeof obj === 'object' && !Array.isArray(obj) &&
       Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj,k));
   }
-  requireReview(exact(data,['base_sha256','mode','clicks','baseline_offsets','max_change']) &&
-    data.mode === 'fixed' && typeof data.base_sha256 === 'string' && /^[a-f0-9]{64}$/.test(data.base_sha256),
-    'Expected fixed editing data with a lowercase SHA-256 source ID.');
+  const assistance=data?.assistance===true;
+  const keys=['base_sha256','mode','clicks','baseline_offsets','max_change'];
+  if (assistance) keys.push('assistance');
+  requireReview(exact(data,keys) && (data.mode === 'fixed' || (assistance && data.mode === 'assisted')) &&
+    typeof data.base_sha256 === 'string' && /^[a-f0-9]{64}$/.test(data.base_sha256),
+    'Expected a supported edit mode and a lowercase SHA-256 source ID.');
   const {clicks,base_sha256,mode} = data;
   requireReview(Array.isArray(clicks) && clicks.length <= 5, 'Expected zero to five depth corrections.');
   const ids = new Set(), positions = new Set();
@@ -745,15 +967,17 @@ function readEditing(data, saved, fixed) {
       /^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(p.id) && interior(p.row) && interior(p.col) && quarter(p.depth),
       'Invalid point. Use a short ID, an interior vertex and an absolute quarter-voxel depth.');
     requireReview(!ids.has(p.id) && !positions.has(clickIndex(p)), 'Duplicate correction ID or position.');
-    requireReview(saved[clickIndex(p)] === p.depth, 'Saved depth does not match an active correction.');
+    if (mode === 'fixed')
+      requireReview(saved[clickIndex(p)] === p.depth, 'Saved depth does not match an active correction.');
     ids.add(p.id);
     positions.add(clickIndex(p));
   }
   const base = Float32Array.from(readOffsets(data.baseline_offsets,saved.length,fixed,false,false));
-  const preview = fixedPreview(base,clicks);
+  const preview = mode === 'assisted'
+    ? assistedPreview(base,assistedPrior(base,m7),clicks).values : fixedPreview(base,clicks);
   requireReview(preview.every((v,p) => Math.fround(saved[p]) === v) &&
     changes(base,preview).peak === data.max_change, 'Saved offsets or peak shift disagree with the corrections.');
-  return {base,base_sha256,mode,clicks};
+  return {base,base_sha256,mode,clicks,...(assistance ? {assistance} : {})};
 }
 
 function readReview(raw) {
@@ -806,7 +1030,8 @@ function readReview(raw) {
   if (Object.hasOwn(raw,'editing')) {
     requireReview(!nine && rows === 81 && cols === 81 && ct && !paired && fitMethod === 'phase',
       'Editing requires one 81 × 81 four-corner phase fit with CT.');
-    editing = readEditing(raw.editing,h,fixed);
+    requireReview(!ct.every((v,i) => v===m7[i]),'CT and M7 profiles are identical. Check the CT source.');
+    editing = readEditing(raw.editing,h,fixed,m7);
   }
   return {format, rows, cols, h, flags, corners, fixed, m7, ct, extent:Math.ceil(extent), uuid, priority, weak,
           explicit, fitMethod, alternative, largest, maxDifference, ...(editing ? {editing} : {})};
@@ -868,10 +1093,13 @@ const editPanels = ['bar','results','stats','help','toggle'];
 
 function openEditor() {
   const {clicks} = model.editing;
-  const set = queue[current]?.edits || {active:clicks, undo:[]};
+  const set = queue[current]?.edits || {active:clicks, mode:model.editing.mode, undo:[]};
   if (queue[current]) queue[current].edits = set;
   editor = {set, picking:false};
   for (const id of editPanels) edit(id).hidden = false;
+  edit('mode-panel').hidden = !model.editing.assistance;
+  edit('options').textContent = model.editing.assistance ? '--editable --assisted' : '--editable';
+  edit('show-measured').checked = true;
   const option = new Option('Preview shift','shift');
   option.id = 'edit-layer';
   el('layer').add(option);
@@ -897,6 +1125,9 @@ function closeEditor() {
   model.editing.base.fill(0);
   editor.values?.fill(0);
   editor = null;
+  edit('mode-panel').hidden = edit('explanation').hidden = edit('measured').hidden = true;
+  for (const {svg} of slices) svg.querySelector('.measurements')?.remove();
+  for (const id of ['next','method','audit']) edit(id).textContent = '';
   for (const id of editPanels) edit(id).hidden = true;
   for (const id of ['points','list','count','message','report','risk','hint','vertex','peak','original','preview','shift','commit'])
     edit(id).replaceChildren();
@@ -914,6 +1145,7 @@ function paintEdits(x,y) {
     const label = document.createElementNS(mapSvg.namespaceURI,'text');
     dot.setAttribute('r',8);
     if (p === editor.draft) dot.setAttribute('class','pending');
+    if (editor.assist?.warning[i]>=.5) dot.setAttribute('class','suspect');
     setPoint(dot,x(p.col),y(p.row));
     label.setAttribute('x',x(p.col));
     label.setAttribute('y',y(p.row));
@@ -953,9 +1185,67 @@ function updateEditPoint() {
     !inBounds() ? 'Browse anywhere. Corrections require both row and column from 17 to 65.' :
     !ready ? 'Five points active. Select a numbered point to replace or remove it.' :
     draft ? 'Preview at '+vertex(draft)+' · '+signed(draft.depth)+' vx. Add or replace before moving. Moving discards this draft.' :
+    here && editor.assist ? 'Measured '+here.id+' at '+signed(here.depth)+' vx. Assisted fit '+
+      signed(values[k])+' vx. Saved fit '+signed(model.h[k])+' vx.' :
     here && here.depth !== model.h[k] ? 'Local '+here.id+' at '+signed(here.depth)+' vx. Saved fit at '+
       signed(model.h[k])+' vx. Download edits and rerun the command to apply.' :
     'Signed depth from −42 to +42 in steps of 0.25. Shift is relative to the original four corners.');
+}
+
+// Unlike an exact constraint, a measured depth can be far from the posterior
+// mean. Put the observation itself on every section containing its vertex.
+function paintMeasurements(svg,across,fixed,x,y) {
+  let group=svg.querySelector('.measurements');
+  group?.replaceChildren();
+  if (!editor?.assist || !edit('show-measured').checked) return;
+  if (!group) {
+    group=document.createElementNS(svg.namespaceURI,'g');
+    group.setAttribute('class','measurements');
+    svg.appendChild(group);
+  }
+  editor.pending.forEach((p,i) => {
+    if ((across ? p.row : p.col)!==fixed) return;
+    const mark=document.createElementNS(svg.namespaceURI,'polygon');
+    const cx=x(across ? p.col : p.row), cy=y(p.depth);
+    mark.setAttribute('points','0,-5 5,0 0,5 -5,0');
+    mark.setAttribute('transform','translate('+cx+' '+cy+')');
+    mark.setAttribute('class',editor.assist.warning[i]>=.5 ? 'suspect' : 'regular');
+    group.appendChild(mark);
+  });
+}
+
+function weakLabel(p,tag=true) {
+  const percent = p<.5 && p>=.4995 ? '<50' : (100*p).toFixed(1);
+  return (tag && p>=.5 ? 'Recheck · ' : '')+percent+'% weak';
+}
+
+function showAssistance() {
+  const {set,assist,draft} = editor;
+  const assisted = set.mode==='assisted', next = assist?.next;
+  edit('modes').disabled = !!draft;
+  edit('fixed').checked = !assisted;
+  edit('assisted').checked = assisted;
+  edit('method').textContent = assisted
+    ? 'The fit can pass above or below a measurement. All four corners stay fixed.'
+    : 'The fit passes through every point. The four corners stay fixed.';
+  edit('next').hidden = !assisted;
+  edit('next').disabled = !next;
+  edit('next').textContent = next ? 'Go to suggestion · '+vertex(next) :
+    draft ? 'Finish this point first' : set.active.length===5 ? 'Five points active' : 'No suggestion';
+  edit('explanation').hidden = edit('measured').hidden = !assisted;
+  const audit = edit('audit');
+  audit.textContent = '';
+  audit.classList.remove('warn');
+  if (!assist) return;
+  const i = draft ? editor.pending.indexOf(draft) : -1;
+  const flagged = editor.pending.filter((p,i) => assist.warning[i]>=.5).map(p => p.id);
+  const details = [];
+  if (i>=0) details.push('Draft '+draft.id+' · '+weakLabel(assist.warning[i],false)+
+    ' · fitted '+signed(assist.values[clickIndex(draft)])+' vx');
+  if (flagged.length) details.push('Recheck '+flagged.join(', ')+' in CT');
+  if (assist.clipped) details.push(assist.clipped+(assist.clipped===1 ? ' vertex' : ' vertices')+' clipped to ±42 vx');
+  audit.textContent = details.join('  /  ');
+  audit.classList.toggle('warn',!!(flagged.length || assist.clipped));
 }
 
 function refreshEdits(draft=null) {
@@ -964,11 +1254,15 @@ function refreshEdits(draft=null) {
   editor.draft = draft;
   const pending = draft ? (current ? active.map(p => p===current ? draft : p) : [...active,draft]) : active;
   editor.pending = pending;
-  editor.values = editor.delta = null;
+  editor.values = editor.delta = editor.assist = null;
   editor.error = '';
   try {
     requireReview(!draft || quarter(draft.depth),'Choose a multiple of 0.25 between −42 and +42 voxels.');
-    editor.values = fixedPreview(model.editing.base,pending);
+    if (editor.set.mode==='assisted') {
+      editor.prior ??= assistedPrior(model.editing.base,model.m7);
+      editor.assist = assistedPreview(model.editing.base,editor.prior,pending,!draft);
+      editor.values = editor.assist.values;
+    } else editor.values = fixedPreview(model.editing.base,pending);
     editor.delta = changes(model.editing.base,editor.values);
   } catch (error) {
     editor.error = reason(error);
@@ -977,8 +1271,10 @@ function refreshEdits(draft=null) {
   const big = !!delta?.large;
   edit('toggle').hidden = !values || values.every((v,p) => v===Math.fround(model.h[p]));
   edit('layer').disabled = edit('show').disabled = !values;
-  if (!values && el('layer').value === 'shift') el('layer').value = 'offset';
-  if (el('layer').value === 'shift') renderMap();
+  if (el('layer').value === 'shift') {
+    if (!values) el('layer').value = 'offset';
+    renderMap();
+  }
   edit('peak').disabled = !delta?.peak || !!draft;
   edit('peak').classList.toggle('large',big);
   const peak = delta && !big && delta.peak.toFixed(2)==='6.00' ? '<6.00' : differenceLabel(delta?.peak || 0);
@@ -988,9 +1284,10 @@ function refreshEdits(draft=null) {
   edit('risk').textContent = big ? delta.large+(delta.large===1 ? ' vertex' : ' vertices')+
     ' shifted ≥6 vx. Check for a neighboring sheet. '+
     'The command requires --confirm-large-shift.' : '';
-  const local = JSON.stringify(active) !== JSON.stringify(model.editing.clicks);
+  if (model.editing.assistance) showAssistance();
+  const local = editor.set.mode!==model.editing.mode || JSON.stringify(active) !== JSON.stringify(model.editing.clicks);
   edit('count').textContent = (local ? 'Local changes' : 'Saved points')+' · '+active.length+
-    ' of 5 · '+model.editing.base_sha256.slice(0,12)+'…';
+    ' of 5 · '+(model.editing.assistance ? editor.set.mode+' · ' : '')+model.editing.base_sha256.slice(0,12)+'…';
   edit('download').disabled = !values || !!draft;
   edit('download').textContent = active.length ? 'Download edits' : 'Download reset';
   edit('report').textContent = draft ? 'Pending point. Accept or cancel it before downloading.' : '';
@@ -999,6 +1296,11 @@ function refreshEdits(draft=null) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = (i+1)+' · '+p.id+' · '+vertex(p)+' · '+signed(p.depth)+' vx';
+    if (editor.assist && !draft) {
+      const chance = editor.assist.warning[i];
+      b.textContent += ' · '+weakLabel(chance);
+      b.classList.toggle('suspect',chance>=.5);
+    }
     b.onclick = () => selectPoint(p.row,p.col);
     edit('list').appendChild(b);
   });
@@ -1029,17 +1331,29 @@ function placeDepth(host,direction,event) {
   draftDepth(Math.abs(depth)>42 ? depth : Math.round(depth*4)/4);
 }
 
-function acceptEdits(list) {
+function acceptEdits(list,mode=editor.set.mode) {
   const {set} = editor;
   if (list) {
-    set.undo.push(set.active);
+    set.undo.push({active:set.active,mode:set.mode});
     if (set.undo.length>100) set.undo.shift();
     set.active = list;
-  } else set.active = set.undo.pop();
+    set.mode = mode;
+  } else Object.assign(set,set.undo.pop());
   editor.picking = false;
   refreshEdits();
 }
 
+edit('modes').onchange = e => {
+  if (model?.editing?.assistance && !editor.draft)
+    acceptEdits(editor.set.active,e.target.value);
+};
+edit('next').onclick = () => {
+  const p = editor?.assist?.next;
+  if (!p) return;
+  editor.picking = false;
+  setChannel('ct');
+  selectPoint(p.row,p.col);
+};
 edit('pick').onclick = () => {
   editor.picking = !editor.picking;
   setChannel('ct');
@@ -1066,20 +1380,21 @@ edit('peak').onclick = () => {
   const i = editor.delta.at;
   selectPoint(Math.floor(i/81),i%81);
 };
-edit('show').onchange = schedulePaint;
+edit('show-measured').onchange = edit('show').onchange = schedulePaint;
 edit('download').onclick = () => {
   if (!editor?.values || editor.draft) return;
-  const {base_sha256,mode} = model.editing, clicks = editor.set.active;
+  const {base_sha256} = model.editing, {active:clicks,mode} = editor.set;
   const receipt = {format:'vc-corner-edits-v1',base_sha256,mode,clicks};
   const link = document.createElement('a');
   const url = URL.createObjectURL(new Blob([JSON.stringify(receipt)+'\n'],{type:'application/json'}));
   link.href = url;
-  link.download = 'edits-'+base_sha256.slice(0,12)+'-'+clicks.length+'-'+Date.now()+'.json';
+  const method = model.editing.assistance ? mode+'-' : '';
+  link.download = 'edits-'+base_sha256.slice(0,12)+'-'+method+clicks.length+'-'+Date.now()+'.json';
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url),2000);
-  edit('report').textContent = 'Receipt requested for '+clicks.length+
+  edit('report').textContent = 'Receipt requested for '+(model.editing.assistance ? mode+' · ' : '')+clicks.length+
     (clicks.length===1 ? ' point.' : ' points.')+' The saved surface is unchanged.';
 };
 
@@ -1240,6 +1555,7 @@ function paintSection(section) {
   const preview = svg.querySelector('.preview');
   if (preview) drawOther(preview, !edit('toggle').hidden && edit('show').checked && editor.values);
   drawOther(other, el('show-alternative').checked && secondary);
+  if (editor) paintMeasurements(svg,across,fixed,x,y);
   function drawOther(other, values) {
     other.toggleAttribute('hidden',!values);
     if (!values) return;
@@ -1567,7 +1883,9 @@ function summary({format, rows, cols, uuid, priority, flags, weak, ct, explicit,
   }
   if (editing) {
     metadata.push(editing.base_sha256,editing.mode,editing.clicks,hashes);
-    entry.method = 'Editable · '+editing.clicks.length+' saved';
+    if (editing.assistance) metadata.push('assisted');
+    const name = editing.assistance ? (editing.mode==='fixed' ? 'Fixed' : 'Assisted') : 'Editable';
+    entry.method = name+' · '+editing.clicks.length+' saved';
   }
   entry.metadata = JSON.stringify(metadata);
   return entry;

@@ -1,4 +1,5 @@
 #include "CornerSurface.hpp"
+#include "CornerAssisted.hpp"
 #include "CornerEdits.hpp"
 #include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
@@ -337,6 +338,8 @@ vcr::tifxyz::Surface fitSurface(
     if (options.editable && (N != 4 || h != 81 || w != 81 || options.pathConsensus ||
                              options.comparePaths || !ct || !inspection))
         throw std::invalid_argument("editing requires a four-corner 81 x 81 phase review with CT");
+    if (options.assisted && !options.editable)
+        throw std::invalid_argument("assisted measurements require an editable review");
     if (options.corrections && !options.editable)
         throw std::invalid_argument("corrections require an editable review");
     if (options.confirmLargeShift && !options.corrections)
@@ -357,15 +360,20 @@ vcr::tifxyz::Surface fitSurface(
         return N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     };
     const auto original = solve(options.pathConsensus);
-    std::vector<int> editIndices;
-    std::vector<float> corrected;
-    if (options.corrections) {
-        const auto clicks = edit::read(*options.corrections);
-        if (!clicks.empty()) corrected = applyDepthClicks(original, clicks);
-        for (const auto& p : clicks) editIndices.push_back(p.row * w + p.col);
+    const auto request = options.corrections ? edit::read(*options.corrections) : edit::Request{options.assisted, {}};
+    if (request.assisted && !options.assisted)
+        throw std::invalid_argument("use --assisted with this set of noisy measurements");
+    // Match the exact input available to the offline inspector. The phase
+    // estimate and the support diagnostics still use full-precision samples.
+    std::vector<std::uint8_t> displayed;
+    if (inspection) displayed = section::displayBytes(stack);
+    const bool edited = !request.clicks.empty();
+    AssistedResult correction;
+    if (edited) {
+        if (request.assisted) correction = estimateDepthClicks(original, displayed, request.clicks);
+        else correction.offsets = applyDepthClicks(original, request.clicks);
     }
-    const bool edited = !corrected.empty();
-    const auto& offsets = edited ? corrected : original;
+    const auto& offsets = edited ? correction.offsets : original;
     std::vector<float> xyz = chart.xyz;
     int hits = 0, atLimit = 0;
     float maxStep = 0;
@@ -425,7 +433,7 @@ vcr::tifxyz::Surface fitSurface(
             }
             checkFaces(chart, other);
         }
-        review.m7 = section::displayBytes(stack);
+        review.m7 = std::move(displayed);
         if (ct) {
             const auto box = checkSupport(chart, *ct, false, "CT");
             const auto samples = profiles(chart, *ct, "CT");
@@ -444,14 +452,28 @@ vcr::tifxyz::Surface fitSurface(
                                                     "using --confirm-large-shift");
                     flags.emplace_back("large depth correction, check neighboring sheets");
                 }
-                editing = {{"base_sha256", base}, {"mode", "fixed"}, {"max_change", maxDifference},
+                if (std::any_of(correction.suspicious.begin(), correction.suspicious.end(),
+                                [](double p) { return p >= .5; }))
+                    flags.emplace_back("one or more measurements have low confidence, recheck CT");
+                if (correction.clipped)
+                    flags.emplace_back("assisted depth clipped at the search limit");
+                editing = {{"base_sha256", base}, {"mode", request.assisted ? "assisted" : "fixed"},
+                    {"max_change", maxDifference},
                     {"clicks", edited ? options.corrections->at("clicks") : nlohmann::json::array()}};
                 review.editing = editing;
                 review.editing["baseline_offsets"] = original;
+                if (options.assisted) review.editing["assistance"] = true;
+                if (request.assisted) {
+                    // Preserve per-point diagnostics only in local mesh metadata.
+                    editing["broad_noise_probability"] = correction.suspicious;
+                    editing["clipped_vertices"] = correction.clipped;
+                }
             }
             if (options.sections) {
+                std::vector<int> editIndices;
+                for (const auto& p : request.clicks) editIndices.push_back(p.row * w + p.col);
                 const section::Selection view{h, w, diagnostics.weakCell, peak,
-                                              options.pathConsensus, editIndices};
+                                              options.pathConsensus, editIndices, edited && request.assisted};
                 auto& packet = review.sections;
                 packet = section::render(*ct, box, window, view, xyz, other);
                 packet["flags"] = flags;
@@ -482,7 +504,8 @@ vcr::tifxyz::Surface fitSurface(
         fit["correction_count"] = editing.at("clicks").size();
         fit["max_change"] = maxDifference;
         fit["editing"] = std::move(editing);
-        if (edited) meta.extra["method"] = "four-corner-edits-v1";
+        if (edited)
+            meta.extra["method"] = request.assisted ? "four-corner-assisted-v1" : "four-corner-edits-v1";
     }
     if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
     if (options.pathConsensus)

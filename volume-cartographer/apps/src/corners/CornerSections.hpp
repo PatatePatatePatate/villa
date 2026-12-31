@@ -17,6 +17,7 @@ struct Selection {
     int peak; // flat index of the largest difference when comparing
     bool pathFirst;
     std::span<const int> edits{}; // Up to five flat indices, paired with the original phase fit.
+    bool assisted = false;         // Active measurements are soft observations, not exact constraints.
 };
 
 [[nodiscard]] nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box,

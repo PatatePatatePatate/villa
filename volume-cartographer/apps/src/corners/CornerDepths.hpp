@@ -23,7 +23,7 @@ using Matrix = std::array<Column, 9>;
 
 // Solve the small positive definite system without smoothing the constraints.
 // Include all four corner observations in the same solve as the interior ones.
-inline Column coefficients(Matrix a, int n, Column rhs)
+inline Column coefficients(Matrix a, int n, Column rhs, double* logDet = nullptr)
 {
     double norm = 0;
     for (int i = 0; i < n; ++i) {
@@ -59,7 +59,40 @@ inline Column coefficients(Matrix a, int n, Column rhs)
         for (double value : solve(unit)) sum += std::abs(value);
         if (!(norm * sum <= 1e8)) throw std::invalid_argument("ill-conditioned depth constraints");
     }
+    if (logDet) {
+        *logDet = 0;
+        for (int i = 0; i < n; ++i) *logDet += 2 * std::log(a[i][i]);
+    }
     return solve(rhs);
+}
+
+inline constexpr std::array<DepthClick, 4> corners{{{0, 0, 0}, {0, 80, 0}, {80, 0, 0}, {80, 80, 0}}};
+inline int index(const DepthClick& p) { return p.row * 81 + p.col; }
+
+// Sort indices so both estimators use canonical arithmetic while per-click
+// diagnostics can be mapped back to the caller's order.
+inline std::vector<int> orderedClicks(std::span<const float> original, std::span<const DepthClick> clicks)
+{
+    if (original.size() != 81 * 81 || clicks.size() > 5)
+        throw std::invalid_argument("expected an 81 x 81 chart and at most five clicks");
+    for (float v : original)
+        if (!(std::abs(v) <= 42)) throw std::invalid_argument("invalid original depth");
+    for (const auto& p : corners)
+        if (original[index(p)] != 0) throw std::invalid_argument("original corner depth must be zero");
+
+    std::vector<int> order;
+    for (const auto& p : clicks) {
+        if (p.row < 16 || p.row > 64 || p.col < 16 || p.col > 64)
+            throw std::invalid_argument("expected row and column in [16,64]");
+        if (!(std::abs(p.depth) <= 42 && std::trunc(4 * p.depth) == 4 * p.depth))
+            throw std::invalid_argument("expected quarter-voxel depth in [-42,42]");
+        order.push_back(static_cast<int>(order.size()));
+    }
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return index(clicks[a]) < index(clicks[b]); });
+    for (std::size_t i = 1; i < order.size(); ++i)
+        if (index(clicks[order[i]]) == index(clicks[order[i - 1]]))
+            throw std::invalid_argument("duplicate depth click");
+    return order;
 }
 } // namespace depth_detail
 
@@ -70,31 +103,14 @@ inline Column coefficients(Matrix a, int n, Column rhs)
 [[nodiscard]] inline std::vector<float> applyDepthClicks(
     std::span<const float> original, std::span<const DepthClick> clicks)
 {
+    using depth_detail::index;
     constexpr int side = 81;
-    if (original.size() != side * side || clicks.size() > 5)
-        throw std::invalid_argument("expected an 81 x 81 chart and at most five clicks");
-    for (float v : original)
-        if (!(std::abs(v) <= 42)) throw std::invalid_argument("invalid original depth");
-
-    const auto index = [](const DepthClick& p) { return p.row * side + p.col; };
-    std::array<DepthClick, 9> pins{{{0, 0, 0}, {0, 80, 0}, {80, 0, 0}, {80, 80, 0}}};
-    for (int i = 0; i < 4; ++i)
-        if (original[index(pins[i])] != 0) throw std::invalid_argument("original corner depth must be zero");
-    if (clicks.empty()) return {original.begin(), original.end()};
+    const auto order = depth_detail::orderedClicks(original, clicks);
+    if (order.empty()) return {original.begin(), original.end()};
+    std::array<DepthClick, 9> pins{};
+    std::copy(depth_detail::corners.begin(), depth_detail::corners.end(), pins.begin());
     int n = 4;
-    for (const auto& p : clicks) {
-        if (p.row < 16 || p.row > 64 || p.col < 16 || p.col > 64)
-            throw std::invalid_argument("expected row and column in [16,64]");
-        if (!(std::abs(p.depth) <= 42 && std::trunc(4 * p.depth) == 4 * p.depth))
-            throw std::invalid_argument("expected quarter-voxel depth in [-42,42]");
-        pins[n++] = p;
-    }
-    // Canonical order fixes the arithmetic and summation order as well.
-    std::sort(pins.begin() + 4, pins.begin() + n, [&](const DepthClick& a, const DepthClick& b) {
-        return index(a) < index(b);
-    });
-    for (int i = 5; i < n; ++i)
-        if (index(pins[i]) == index(pins[i - 1])) throw std::invalid_argument("duplicate depth click");
+    for (int i : order) pins[n++] = clicks[i];
 
     const auto kernel = [](int r, int c, const DepthClick& p) {
         const int dr = r - p.row, dc = c - p.col;

@@ -14,7 +14,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its five test targets alone, use the smaller build.
+For the command and its six test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -37,8 +37,8 @@ the following targets.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
-  test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths
-ctest --test-dir build -R '^test_corner_(phase|points|surface|sections|depths)$' --output-on-failure
+  test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted
+ctest --test-dir build -R '^test_corner_(phase|points|surface|sections|depths|assisted)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -318,7 +318,7 @@ Smaller changes can also cross sheets. The threshold is a reminder.
 It cannot distinguish a correction from a jump to another winding.
 
 Open `corrected/sections.json` in the [CT section inspector](../scripts/inspect_sections.html).
-For a nonempty edit the saved surface is **A · Edited** and its original
+For a nonempty fixed edit the saved surface is **A · Edited** and its original
 phase fit is **B · Phase**. Visit each correction and switch the fit
 followed in Z. Up to 16 slices include the nearest XY plane at each edit
 on **both** surfaces. Check the flattened views, the whole boundary and
@@ -328,7 +328,8 @@ combined with `--guide-grid`, `--path-consensus` or `--compare-paths`.
 
 #### What the command applies
 
-Every run starts from the original phase fit. A Gaussian interpolation of
+Every run starts from the original phase fit. In **Fixed** mode (the
+default with `--editable` alone), a Gaussian interpolation of
 the depth residuals (width 16 grid intervals) locks all four corners and
 passes through the active constraints simultaneously. It can amplify
 wrong depths and nearby contradictory clicks. The command rejects
@@ -337,12 +338,78 @@ faces. The browser has no XYZ mesh to check, so a preview can still fail.
 An empty list restores the original phase result in a new review.
 
 The download is a local `vc-corner-edits-v1` JSON object of at most
-8,192 bytes. It stores `mode` (`fixed`), `base_sha256`, `format` and
+8,192 bytes. It stores `mode` (`fixed` or `assisted`), `base_sha256`, `format` and
 `clicks`. Each click contains a unique short ASCII `id`, **zero-based**
 `row` and `col` (16–64) and `depth`. The digest covers the volume ID,
 resolved anchors, sparse setting, original offsets and displayed M7 and
 CT bytes. It detects a mismatched review. It cannot certify registration
 or the contents of the entire source. Keep all files with the scan.
+
+#### When a reading is uncertain
+
+Use **Fixed** for depths you trust. To compare it with a fit that can
+discount an uncertain reading, add `--assisted` to **both** invocations
+of the shell function above. Use the inspectors from the same checkout.
+
+```sh
+fit_patch --assisted --review measurements
+# Open measurements/profiles.json and download the edits.
+fit_patch --assisted --corrections /path/to/edits.json --review candidate
+```
+
+With this option a fresh review starts in **Assisted**. Switching to
+**Fixed** keeps the point list and recomputes the preview from the same
+original surface. Check which line you are following. Diamonds show the
+depths you entered. The estimated surface can pass above or below them.
+The two saved section views compare the new surface to the **original
+phase fit**. To compare the two editing modes in native XY, save each
+in a separate directory and load both sets of sections.
+
+* **Go to suggestion** chooses a place to measure. It estimates the
+  reduction in uncertainty over the patch, accounting for the remaining
+  point budget. It does not choose a depth or check visibility in CT.
+  If the layer is unclear, choose a different location manually.
+* **Recheck** appears for a reading with at least 50% posterior weight
+  on the broad noise component. This is a model diagnostic. It cannot
+  tell you whether the winding is correct. Recheck a flagged point even
+  if the surface barely moves. Review unflagged points as well.
+* **Assisted** clips estimates beyond ±42 voxels. Check the count and
+  revisit the initial four points if the fit hits the search limit.
+  Both modes keep the six-voxel confirmation and mesh checks.
+* The downloaded `mode` determines the actual fit. A fixed receipt
+  stays fixed with `--assisted`. An assisted receipt requires that flag.
+  An empty list in either mode gives the original phase fit. Inspect the
+  local `corner_fit.editing` metadata for the mode, and in assisted mode
+  the per-reading `broad_noise_probability` values and `clipped_vertices`.
+  These details stay out of the command's standard output.
+
+The estimator conditions two Gaussian kernels (widths 22 and 11 grid
+intervals) on zero displacement at the corners. The original displayed
+M7 support sets the local scale. It averages over three field amplitudes
+and every possible subset of noisy readings, at most 96 components.
+The browser scores candidate positions on a 13 × 13 lattice using a
+20 × 20 sample of the patch. It recomputes suggestions after each change
+to the accepted list.
+
+#### How the two modes behaved in a stress test
+
+On 80 previously studied patches, five simulated readings came from
+the reference surface along the original normals. The precise condition
+used quarter-voxel rounding. The stress condition deliberately moved
+one of the five readings by 12 voxels, varying the point and direction.
+Both modes received the same readings. Failed fits kept the initial
+surface. The statistic is mean symmetric distance to the reference
+triangles in native voxels over the interior 77 × 77 grid.
+
+| Simulated readings | Fixed | Assisted | Patches favoring Assisted |
+| --- | ---: | ---: | ---: |
+| Precise | 1.237 | 1.332 | 15 of 80 |
+| One displaced | 2.894 | 1.638 | 73 of 80 |
+
+The warning caught 56 of 80 displaced readings. Five patches had neither
+a warning about the displaced reading nor a large shift. These measurements
+use a prescribed set of positions. They cannot establish operator accuracy,
+time savings, or the frequency of winding errors in practice.
 
 ### Compare the two proposed paths
 

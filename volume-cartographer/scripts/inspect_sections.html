@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-e7ikryuASEypL1NtNvWsY0LbEqk9SYMjZBiCRSBqVUA=' 'sha256-hznETTnKs+f/wRxbDLGlpbTU3tXglGKRmDgtpfviO+s='; style-src 'sha256-AMrHybY7oI3zoPqM2hQsaaRouR55r4Oe1GSMuCrQhIs='; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-40llwssFegikTc4vtAQUkGud7eCZW/4jo0bb7YchvhM=' 'sha256-VvesOl5TjAm/XQlptr1I5aserE8WuOX9Omof2EKCEEg='; style-src 'sha256-AMrHybY7oI3zoPqM2hQsaaRouR55r4Oe1GSMuCrQhIs='; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>CT section inspector · Surface review</title>
 <style>
 :root {
@@ -374,6 +374,7 @@ dialog::backdrop {background:#111c24a1}
   <p>The flat images use bilinear chart positions. Every second pixel in both directions is a vertex. Selecting a flat point snaps to its nearest vertex and follows that fit. The chosen vertex may lie between saved slices. ΔZ is the vertex Z minus the displayed Z. The XY point disappears beyond half a voxel. A small ring or diamond on the chart stays visible.</p>
   <p>XYZ values are relative to the exported box, rounded to 1/32 voxel. Indices start at zero. Face labels start at one. Exact half ties in these rounded data favor the higher Z. The original unrounded value may favor its neighbor.</p>
   <h3>Inspect the texture</h3>
+  <p>In assisted mode the surface can pass above or below a measurement. The marked slices follow the two surfaces. Return to the profile inspector to compare a measured depth with the fitted depth.</p>
   <p>Look for continuity across adjacent sections and both flattened views. Similar brightness, local orientation or distance alone cannot confirm a winding. Use Hide overlays to see the CT alone. Zoom follows the selected point. Drag to inspect the surrounding area. Fit resets the view.</p>
   <p>The export contains private scan pixels. This viewer uses local memory only. Clear or close the page to release the selected data.</p>
 </dialog>
@@ -425,7 +426,8 @@ function decodeContour(list,count,faces) {
 }
 function readSections(raw) {
   check(raw?.format === FORMAT,'Choose a vc-ct-sections-v1 export from --sections.');
-  const edited = raw.fits?.[0]?.method==='fixed';
+  const first = raw.fits?.[0]?.method;
+  const edited = first==='fixed' || first==='assisted';
   const gap = edited ? ['edit_peak_cell','max_change','edit_cells'] : ['path_disagreement_cell','max_path_disagreement'];
   fields(raw,['format','surface_uuid','rows','cols','guide_grid','flags','weak_support_cell',
     'width','height','depth','window','fits','slices'],gap);
@@ -455,7 +457,7 @@ function readSections(raw) {
   const fits=raw.fits.map(item=>{
     fields(item,['method','xyz32','gray8']);
     const {method,xyz32}=item;
-    check((method==='phase'||method==='path'||(edited&&method==='fixed'))&&!methods.has(method),
+    check((method==='phase'||method==='path'||(edited&&method===first))&&!methods.has(method),
       'Use distinct fit methods.');
     methods.add(method);
     check(grid===3 || (!paired && method==='phase') || (rows===81 && cols===81),
@@ -553,7 +555,7 @@ const signed=v=>(v<0?'−':v>0?'+':'')+Math.abs(v).toFixed(2);
 const safe=(s,n)=>s.slice(0,n).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'�')+(s.length>n?'…':'');
 const tones=['#5af0ce','#ffbd6c','#e6b7ff'];
 const chars=['A','B'];
-const method=i=>model.fits[i].method==='fixed'?'Edited':model.fits[i].method==='path'?'Path':'Phase';
+const method=i=>({fixed:'Edited',assisted:'Assisted',path:'Path',phase:'Phase'})[model.fits[i].method];
 const shown=id=>!clean&&$(id).checked;
 const current=()=>model.slices[plane];
 const point=i=>vertex(model,i,row,col);
@@ -955,7 +957,7 @@ function showSections(data,focus){
   links.hidden=!model.cells.length;
   if(!links.hidden){
     const text=document.createElement('strong');
-    text.textContent='Edited vertices · from 0';
+    text.textContent=model.fits[0].method==='assisted'?'Measured vertices · from 0':'Edited vertices · from 0';
     links.append(text);
     model.cells.forEach((rc,i)=>{
       const btn=document.createElement('button');

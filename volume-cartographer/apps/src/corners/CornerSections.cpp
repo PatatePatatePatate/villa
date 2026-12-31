@@ -163,6 +163,8 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
             {"gray8", pixels(samples, raster.width * raster.height, ct, window)}});
     };
     const bool edited = !view.edits.empty();
+    if (view.assisted && !edited)
+        throw std::invalid_argument("assisted comparison requires at least one observation");
     if (edited) {
         if (alternative.empty() || view.pathFirst || rows != 81 || cols != 81 || view.edits.size() > 5)
             throw std::invalid_argument("edited CT sections require the original 81 x 81 phase fit");
@@ -171,7 +173,8 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
             packet["edit_cells"].push_back({i / cols, i % cols});
         }
     }
-    add(primary, edited ? "fixed" : (view.pathFirst ? "path" : "phase"));
+    const char* editMethod = view.assisted ? "assisted" : "fixed";
+    add(primary, edited ? editMethod : (view.pathFirst ? "path" : "phase"));
     if (!alternative.empty()) add(alternative, edited || view.pathFirst ? "phase" : "path");
 
     const Faces faces(rows, cols);

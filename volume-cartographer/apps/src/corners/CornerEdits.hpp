@@ -24,13 +24,20 @@ inline int axis(const Json& value)
 
 // This file carries just the active constraints. No paths, XYZ, point
 // collection IDs, CT samples or previously fitted coordinates are imported.
-inline std::vector<DepthClick> read(const Json& receipt)
+struct Request {
+    bool assisted = false;
+    std::vector<DepthClick> clicks;
+};
+
+inline Request read(const Json& receipt)
 {
     if (!receipt.is_object() || receipt.size() != 4 ||
         receipt.value("format", "") != "vc-corner-edits-v1" ||
-        receipt.value("mode", "") != "fixed" || !receipt.contains("base_sha256") ||
-        !receipt.contains("clicks"))
-        throw std::invalid_argument("expected a vc-corner-edits-v1 receipt in fixed mode");
+        !receipt.contains("mode") || !receipt.contains("base_sha256") || !receipt.contains("clicks"))
+        throw std::invalid_argument("expected a vc-corner-edits-v1 receipt");
+    const auto& mode = receipt.at("mode");
+    if (mode != "fixed" && mode != "assisted")
+        throw std::invalid_argument("correction mode must be fixed or assisted");
     const auto hash = receipt.at("base_sha256").get<std::string>();
     if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::invalid_argument("invalid base_sha256 in correction receipt");
@@ -38,7 +45,8 @@ inline std::vector<DepthClick> read(const Json& receipt)
     if (!clicks.is_array() || clicks.size() > 5)
         throw std::invalid_argument("expected an array of up to five corrections");
     std::set<std::string> ids;
-    std::vector<DepthClick> result;
+    Request result;
+    result.assisted = mode == "assisted";
     for (const auto& point : clicks) {
         if (!point.is_object() || point.size() != 4 || !point.at("depth").is_number())
             throw std::invalid_argument("expected id, row, col and absolute depth");
@@ -49,7 +57,7 @@ inline std::vector<DepthClick> read(const Json& receipt)
                 return letter(c) || ('0' <= c && c <= '9') || c == '_' || c == '-';
             }) || !ids.insert(id).second)
             throw std::invalid_argument("expected unique correction names of up to 24 ASCII characters");
-        result.push_back({axis(point.at("row")), axis(point.at("col")), point.at("depth").get<double>()});
+        result.clicks.push_back({axis(point.at("row")), axis(point.at("col")), point.at("depth").get<double>()});
     }
     return result;
 }
