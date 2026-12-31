@@ -753,6 +753,7 @@ TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject
     const auto save = [&](Surface& mesh) {
         auto& meta = mesh.metadata().extra;
         meta["corner_fit"]["anchors_xyz_level0"] = scan.corners;
+        meta["corner_fit"]["point_ids"] = {"1", "2", "3", "4"};
         meta["guide_source"] = {{"shape_zyx", scan.ct.array->meta.shape}, {"spacing_um_xyz", {5., 5., 8.}}};
         const auto dir = scan.tmp.path / (std::to_string(paths.size()) + ".tifxyz");
         vcr::tifxyz::write(dir, mesh, settings);
@@ -768,12 +769,92 @@ TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject
     CHECK(fit().xyz() == first.xyz());
     CHECK(review.otherFits.empty());
 
+    auto prediction = scan.m7;
     scan.m7 = {};
     scan.ct.spacingUm = std::array{5., 5., 8.};
     const auto replay = [&] {
         return section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt, std::nullopt);
     };
     CHECK(replay() == expected);
+    SUBCASE("A hint binds both fits, keeps the guides fixed and replays the original prediction")
+    {
+        const auto packet = section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt,
+                                                         std::nullopt, true, true);
+        const auto& base = packet.at("hint_base");
+        REQUIRE(base.at("format") == "vc-guide-hint-base-v1");
+        CHECK(base.at("sha256").get<std::string>().size() == 64);
+        const std::array pair{paths.front(), paths.back()};
+        const auto hintFile = scan.tmp.path / "hints.json";
+        const Json hint{{"row", 20}, {"col", 32}, {"depth", -40.}};
+        Json draft{{"format", "vc-guide-hints-v1"}, {"surface_uuid", uuid},
+                   {"shape", {81, 81}}, {"base_sha256", base.at("sha256")},
+                   {"hints", Json::array({hint})}};
+        CornerInspection after;
+        after.offsets = {3.f};
+        after.editing = {{"source", "previous"}};
+        const auto apply = [&] {
+            std::ofstream(hintFile) << draft.dump();
+            return section::adjustGuidePatches(pair, scan.ct, prediction, cfg.volumeUuid, hintFile, after);
+        };
+        // No physical metadata on either live volume. The saved frame
+        // still constrains all methods and is retained on the proposal.
+        const auto spacing = scan.ct.spacingUm;
+        scan.ct.spacingUm.reset();
+        auto changed = apply();
+        CHECK(after.offsets.empty());
+        CHECK(after.editing.is_null());
+        CHECK(changed.metadata().extra.at("guide_source").at("spacing_um_xyz") == Json(*spacing));
+        CHECK(changed.xyz() != first.xyz());
+        for (int i : {0, 80, 80 * 81, 81 * 81 - 1})
+            for (int d = 0; d < 3; ++d)
+                CHECK(changed.xyz()[3 * i + d] == first.xyz()[3 * i + d]);
+        const auto& fit = changed.metadata().extra.at("corner_fit");
+        CHECK(fit.at("guide_fit") == "adjusted");
+        CHECK(fit.at("point_ids") == Json::array({"1", "2", "3", "4"}));
+        CHECK(fit.at("anchors_xyz_level0") == Json(scan.corners));
+        const auto& audit = fit.at("hint_update");
+        CHECK(audit.at("surface_uuid") == uuid);
+        CHECK(audit.at("base_sha256") == base.at("sha256"));
+        CHECK(audit.at("limited_readings") == 1);
+        CHECK(audit.at("clipped") == 0);
+        CHECK(audit.at("readings")[0].at("limited") != -40.);
+        CHECK(after.sections.at("methods").size() == 2);
+        CHECK(after.sections.at("transects").at("rows").size() == 1);
+        CHECK_FALSE(after.sections.contains("hint_base"));
+
+        const auto guarded = std::filesystem::path(paths.back()) / "meta.json";
+        const auto prior = Json::parse(std::ifstream(guarded));
+        auto stale = prior;
+        stale["guide_source"]["spacing_um_xyz"][2] = 9.;
+        std::ofstream(guarded) << stale.dump();
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        CHECK_THROWS_AS((void)replay(), std::invalid_argument);
+        std::ofstream(guarded) << prior.dump();
+        scan.ct.spacingUm = spacing;
+
+        auto originalCT = scan.ct;
+        scan.ct = prediction;
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        scan.ct = openCornerVolume(scan.tmp.path / "m7.zarr", cfg.volumeUuid);
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        scan.ct = originalCT;
+        // A 16-bit CT is legal for viewing but cannot act as the predictor.
+        auto wrong = scan.volume<std::uint16_t>("m7-wide.zarr", raw);
+        CHECK_THROWS_AS((void)section::adjustGuidePatches(pair, scan.ct, wrong, cfg.volumeUuid,
+                                                         hintFile, after), std::invalid_argument);
+
+        prediction.spacingUm = std::array{5., 5., 9.};
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        scan.ct.spacingUm.reset();
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        scan.ct.spacingUm = spacing;
+        prediction.spacingUm = spacing;
+        draft["hints"].push_back({{"row", 40}, {"col", 40}, {"depth", 2}});
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+        draft["hints"] = Json::array({hint});
+        draft["base_sha256"] = std::string(64, '0');
+        CHECK_THROWS_AS((void)apply(), std::invalid_argument);
+    }
     auto extended = section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt,
                                                  std::nullopt, true);
     REQUIRE(extended.at("transects").at("rows").size() == 2);

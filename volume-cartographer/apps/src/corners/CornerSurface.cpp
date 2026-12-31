@@ -321,6 +321,21 @@ vcr::tifxyz::Metadata metadata(const CornerOptions& options, const Chart& chart,
 
 using namespace chart_detail;
 
+void CornerVolume::validateSpacing(const CornerVolume* reference) const
+{
+    if (!spacingUm) return;
+    for (int d = 0; d < 3; ++d) {
+        const double size = (*spacingUm)[d];
+        if (!std::isfinite(size) || size <= 0)
+            throw std::invalid_argument("invalid physical voxel spacing");
+        if (reference && reference->spacingUm) {
+            const double other = (*reference->spacingUm)[d];
+            if (std::abs(size - other) > 1e-6 * std::max(size, other))
+                throw std::invalid_argument("physical voxel spacing must agree across inputs");
+        }
+    }
+}
+
 CornerVolume openCornerVolume(
     const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference,
     std::shared_ptr<vcr::MemoryCache> cache)
@@ -407,16 +422,7 @@ CornerVolume openCornerVolume(
             if (*resolved.storageUnits != "micrometer")
                 throw std::invalid_argument("unsupported physical spacing units");
             input.spacingUm = std::array<double, 3>{t(0, 0), t(1, 1), t(2, 2)};
-            for (int d = 0; d < 3; ++d) {
-                const double size = (*input.spacingUm)[d];
-                if (!std::isfinite(size) || size <= 0)
-                    throw std::invalid_argument("invalid physical voxel spacing");
-                if (reference && reference->spacingUm) {
-                    const double other = (*reference->spacingUm)[d];
-                    if (std::abs(size - other) > 1e-6 * std::max(size, other))
-                        throw std::invalid_argument("CT and M7 physical voxel spacing must match");
-                }
-            }
+            input.validateSpacing(reference);
         }
     }
     return input;
@@ -431,15 +437,8 @@ vcr::tifxyz::Surface fitSurface(
 {
     if (options.sections && (!ct || !inspection))
         throw std::invalid_argument("CT sections require a review and a registered CT volume");
-    if ((options.editable || chart.wide) && ct == &m7)
-        throw std::invalid_argument("CT must be distinct from M7");
     if (ct && !inspection) throw std::invalid_argument("CT is only used for inspection");
-    section::checkVolume(m7, false);
-    if (ct) {
-        section::checkVolume(*ct, true);
-        if (ct->meta.shape != m7.meta.shape)
-            throw std::invalid_argument("CT and M7 level-zero shapes must match");
-    }
+    section::checkInputs(m7, ct, options.editable || chart.wide);
     const auto& spec = m7.array->spec();
     if (options.allowSparse && spec.fill != std::vector<std::uint8_t>{0})
         throw std::invalid_argument("sparse M7 must use zero as its missing-chunk fill");

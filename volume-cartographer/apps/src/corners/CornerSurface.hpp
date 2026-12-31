@@ -16,7 +16,7 @@ namespace vc::snap {
 using CornerCoordinates = std::array<std::array<double, 3>, 4>;
 using GuideCoordinates = std::array<std::array<double, 3>, 9>;
 
-enum class GuideFit { Global, Joint, Guarded, Blend, Anchor };
+enum class GuideFit { Global, Joint, Guarded, Blend, Anchor, Adjusted };
 
 // The four vertices must be in row-major order, expressed in native XYZ
 // voxels of the supplied level-zero M7 array. A fit is always unreviewed.
@@ -42,6 +42,8 @@ struct CornerOptions {
 struct CornerVolume {
     std::shared_ptr<vcr::zarr::OpenedArray> array;
     std::optional<std::array<double, 3>> spacingUm;
+
+    void validateSpacing(const CornerVolume* reference = nullptr) const;
 };
 
 // Select level zero and check known physical voxel sizes against the reference.

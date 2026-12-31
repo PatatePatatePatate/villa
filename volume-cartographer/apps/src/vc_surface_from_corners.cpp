@@ -124,13 +124,63 @@ std::shared_ptr<vcr::MemoryCache> decodedCache(int cacheMiB)
     return vcr::cache::processMemoryCache();
 }
 
+vcr::tifxyz::WriteOptions patchWriting()
+{
+    // One contiguous strip avoids decoding a full 1024 x 1024 tile for
+    // patches whose largest possible dimension is 641.
+    vcr::tifxyz::WriteOptions settings;
+    settings.tile.reset();
+    settings.compression = "none";
+    settings.workers = 1;
+    return settings;
+}
+
+void diagnostics(nlohmann::json info)
+{
+    // Individual hints and coordinates stay in the local review.
+    info.erase("anchors_xyz_level0");
+    info.erase("editing");
+    info.erase("hint_update");
+    std::cout << info.dump(2) << '\n';
+    std::cerr << "Unreviewed proposal. Check the original CT, neighboring sheets and all four edges.\n";
+}
+
+void adjust(const po::variables_map& args, const po::parsed_options& command,
+            std::span<const std::string> paths, const vc::snap::CornerOptions& options,
+            const fs::path& m7, const fs::path& ct, const fs::path& review, int cacheMiB)
+{
+    constexpr std::string_view allowed[] = {"adjust-guides", "guide-hints", "volume-uuid",
+                                            "m7", "ct", "review", "cache-mib"};
+    for (const auto& opt : command.options)
+        if (std::find(std::begin(allowed), std::end(allowed), opt.string_key) == std::end(allowed))
+            throw std::invalid_argument("incompatible with --adjust-guides: --" + opt.string_key);
+    if (!args.count("guide-hints") || paths.size() != 2 || !fs::is_directory(m7) ||
+        !fs::is_directory(ct) || review.empty())
+        throw std::invalid_argument("--adjust-guides needs two meshes, --guide-hints, --m7, --ct and --review");
+    if (fs::equivalent(ct, m7)) throw std::invalid_argument("CT must be distinct from M7");
+    const auto target = newDirectory(review);
+    const auto dest = fs::weakly_canonical(fs::absolute(target));
+    requireOutside(m7, dest);
+    requireOutside(ct, dest);
+    for (const auto& path : paths) requireOutside(path, dest);
+    const auto cache = decodedCache(cacheMiB);
+    const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid, nullptr, cache);
+    const auto scan = vc::snap::openCornerVolume(ct, options.volumeUuid, &volume, cache);
+    vc::snap::CornerInspection profile;
+    auto mesh = vc::snap::section::adjustGuidePatches(
+        paths, scan, volume, options.volumeUuid, args.at("guide-hints").as<std::string>(), profile);
+    saveInspection(target, profile, mesh, patchWriting());
+    std::cerr << "Saved surface UUID " << mesh.metadata().uuid << ". Keep the CT and edits private.\n";
+    diagnostics(mesh.metadata().extra.at("corner_fit"));
+}
+
 void reslice(const po::variables_map& args, const po::parsed_options& command,
              std::span<const std::string> paths, const vc::snap::CornerOptions& options,
              const fs::path& ct, const fs::path& review, int cacheMiB)
 {
     // Reject even explicitly disabled fitting flags. No CLI option here
     // should silently suggest a new surface will be computed.
-    constexpr std::string_view allowed[] = {"reslice", "section-at", "sections-from", "transects",
+    constexpr std::string_view allowed[] = {"reslice", "section-at", "sections-from", "transects", "prepare-hints",
                                              "ct", "volume-uuid", "review", "cache-mib"};
     for (const auto& opt : command.options)
         if (std::find(std::begin(allowed), std::end(allowed), opt.string_key) == std::end(allowed))
@@ -145,7 +195,8 @@ void reslice(const po::variables_map& args, const po::parsed_options& command,
     if (args.count("sections-from")) request = args.at("sections-from").as<std::string>();
     const auto scan = vc::snap::openCornerVolume(ct, options.volumeUuid, nullptr, decodedCache(cacheMiB));
     const auto result = vc::snap::section::resliceGuidePatches(
-        paths, scan, options.volumeUuid, options.sectionAt, request, args.at("transects").as<bool>());
+        paths, scan, options.volumeUuid, options.sectionAt, request, args.at("transects").as<bool>(),
+        args.at("prepare-hints").as<bool>());
     publishReview(target, [&](const fs::path& stage) { writeSections(stage / "ct.json", result); });
     nlohmann::json info = {{"shape", result.at("shape")}, {"surface_uuid", result.at("surface_uuid")},
                             {"sections", result.at("sections").size()}};
@@ -158,7 +209,7 @@ void reslice(const po::variables_map& args, const po::parsed_options& command,
 int main(int argc, char** argv)
 {
     std::string input, m7, ct, output, review;
-    std::vector<std::string> selected, savedFits;
+    std::vector<std::string> selected, savedFits, adjustFits;
     std::vector<int> guideShape, sectionsAt;
     vc::snap::CornerOptions options;
     bool dryRun = false, guideGrid = false;
@@ -184,6 +235,12 @@ int main(int argc, char** argv)
             "Use 1 to 4 saved guide tifxyz directories in order, with --ct, --review and section locations")
         ("transects", po::bool_switch(),
             "With --reslice also show CT along each requested guide row and column")
+        ("prepare-hints", po::bool_switch(),
+            "With --reslice --transects let the reviewer mark depth hints on Anchor or Blend")
+        ("adjust-guides", po::value(&adjustFits)->multitoken(),
+            "Recheck the original Anchor or Blend and Guarded meshes, then apply --guide-hints")
+        ("guide-hints", po::value<std::string>(),
+            "Local signed-depth hints for --adjust-guides, which requires --m7, --ct and --review")
         ("sections-from", po::value<std::string>(),
             "Use the inspector's section request JSON with --reslice instead of --section-at")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
@@ -213,12 +270,14 @@ int main(int argc, char** argv)
     try {
         po::variables_map args;
         const auto command = po::parse_command_line(argc, argv, help);
-        bool sawReslice = false;
+        bool sawReslice = false, sawAdjust = false;
         for (const auto& opt : command.options) {
             // Boost concatenates repeated vector options. Keep the two
             // dimensions together so an incomplete flag cannot be hidden.
             if (opt.string_key == "reslice" && std::exchange(sawReslice, true))
                 throw std::invalid_argument("specify --reslice once with meshes in display order");
+            if (opt.string_key == "adjust-guides" && std::exchange(sawAdjust, true))
+                throw std::invalid_argument("specify --adjust-guides once with both original meshes");
             if (opt.string_key == "guide-shape" && opt.value.size() != 2)
                 throw std::invalid_argument("specify --guide-shape ROWS COLS together");
             if (opt.string_key == "section-at" && opt.value.size() != 2)
@@ -242,6 +301,14 @@ int main(int argc, char** argv)
             reslice(args, command, savedFits, options, ct, review, cacheMiB);
             return 0;
         }
+        if (args.count("adjust-guides")) {
+            adjust(args, command, adjustFits, options, m7, ct, review, cacheMiB);
+            return 0;
+        }
+        if (args.count("guide-hints"))
+            throw std::invalid_argument("--guide-hints requires --adjust-guides");
+        if (args.at("prepare-hints").as<bool>())
+            throw std::invalid_argument("--prepare-hints requires --reslice --transects");
         if (args.at("transects").as<bool>())
             throw std::invalid_argument("--transects requires --reslice");
         if (args.count("sections-from"))
@@ -361,12 +428,7 @@ int main(int argc, char** argv)
         }();
         auto& meta = surface.metadata().extra;
         if (!dryRun) {
-            // A contiguous strip keeps patches up to 641 x 641 readable
-            // without decoding full 1024 x 1024 tiles.
-            vcr::tifxyz::WriteOptions settings;
-            settings.tile.reset();
-            settings.compression = "none";
-            settings.workers = 1;
+            const auto settings = patchWriting();
             if (review.empty()) {
                 vcr::tifxyz::write(target, surface, settings);
             } else {
@@ -375,12 +437,7 @@ int main(int argc, char** argv)
             }
             std::cerr << "Saved surface UUID " << surface.metadata().uuid << '\n';
         }
-        // Keep private point coordinates inside the local output.
-        auto diagnostics = meta.at("corner_fit");
-        diagnostics.erase("anchors_xyz_level0");
-        diagnostics.erase("editing"); // Individual corrections stay in the local review.
-        std::cout << diagnostics.dump(2) << '\n';
-        std::cerr << "Unreviewed proposal. Check the original CT, neighboring sheets and all four edges.\n";
+        diagnostics(meta.at("corner_fit"));
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "vc_surface_from_corners: " << e.what() << '\n';

@@ -15,7 +15,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its ten test targets alone, use the smaller build.
+For the command and its twelve test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -39,8 +39,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
   test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted \
-  test_corner_stitch test_corner_blend test_corner_anchor test_pinned_grid test_wide_phase
-ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted|stitch|blend|anchor)|test_pinned_grid|test_wide_phase)$' --output-on-failure
+  test_corner_stitch test_corner_blend test_corner_anchor test_guide_adjustment test_pinned_grid test_wide_phase
+ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted|stitch|blend|anchor)|test_guide_adjustment|test_pinned_grid|test_wide_phase)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -478,6 +478,69 @@ first-request order. It reads CT through the entire profile using the
 same contrast window as the other views. Missing samples or an incomplete
 profile at a volume boundary stop the command. Omit `--transects` to
 request only the XY slices and surface views.
+
+### Adjust a saved patch with CT depth hints
+
+Follow a visibly continuous band from the guides in both directions. If
+you can locate the intended layer on a transect, request a new fit with
+a depth reading. Skip ambiguous locations. The program treats a reading
+as an estimate and keeps the original meshes intact.
+
+Start with an Anchor or Blend proposal made with `--compare-guides` and
+`--keep-fits`. Include its Guarded fit. Both must have been made without
+`--allow-sparse`. Prepare the packet with the intended base mesh first.
+You can include up to two more estimates to help read the CT.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --reslice anchor-review/proposal.tifxyz anchor-review/guarded.tifxyz \
+  --volume-uuid 20250728152254 --ct /path/to/registered-ct.zarr \
+  --section-at 46 32 --transects --prepare-hints --review select-depth
+```
+
+1. Open `select-depth/ct.json` in the [guide patch inspector](../scripts/inspect_guide_patch.html).
+   Find the **Guide transects**. Turn off a trace to see the CT underneath.
+   Click a band on a strip or move its cursor and press Enter.
+2. In **Depth hints**, set the **absolute** signed depth in native voxels
+   from the original guide chart. Increasing depth moves downward in a
+   strip. A target of +3 with a base at +2 asks for one voxel of movement.
+   Keep the target in [−42, +42]. Check the other strip at the same knot
+   when available. Request another cut if needed.
+3. Choose **Add hint**. Use at most one reading per 80 × 80 cell, at least
+   eight knots from each edge. Each local row and column must be between
+   8 and 72 inclusive. Check the list and choose **Download hints** to save
+   one to twelve readings. Keep this file and both CT packets private.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --adjust-guides anchor-review/proposal.tifxyz anchor-review/guarded.tifxyz \
+  --guide-hints guide-hints.json --volume-uuid 20250728152254 \
+  --m7 /path/to/m7.zarr --ct /path/to/registered-ct.zarr \
+  --review check-depth
+```
+
+Use the original M7 store and build. The request names the base UUID and
+grid dimensions. Its digest covers the shared guide chart, volume ID,
+methods, UUIDs and saved vertices of both participating meshes. The tool
+also refits both meshes from M7 and requires identical XYZ values. An
+export made on another machine may fail this check. These tests cannot
+tell whether a particular CT array is correctly registered.
+
+Open `check-depth/ct.json` to compare **Adjusted** with the original at
+each requested knot. The new `proposal.tifxyz` is unreviewed. Check the
+entire affected region, including the other side of a cell border. You can
+reslice the result with the original. To change the readings, return to
+the initial pair and submit the full replacement list to a new directory.
+Further adjustments cannot start from an adjusted proposal.
+
+The update limits each requested move according to local M7 support,
+then fits the readings together with a smooth correction that pins the
+guide knots. An isolated reading may have reduced influence. In
+`proposal.tifxyz/meta.json`, `corner_fit.hint_update.readings` records
+`depth` (requested), `base`, `limited` (M7 target), `applied` (final depth)
+and `weight` for each reading. `limited_readings` counts changed targets.
+`clipped` counts grid **vertices** that needed a final clamp to ±42.
+A smooth, unclipped proposal can still cross into the wrong winding.
 
 ## Review the proposal
 
@@ -970,6 +1033,17 @@ regions had already been scored. Use them as development evidence only.
 Inspect both estimates in CT when the choice affects a reconstruction.
 
 ### Which guide fit to try first
+
+Global remains the default. In a separate transfer test on PHerc0125 and
+PHerc0800, Global had the smallest mean nearest-triangle distance (2.216
+voxels). Anchor improved on Blend during development but failed the
+comparison on these two specimens. At 32 curved sites with nine exact
+guides per site, Anchor had 39 errors over ten voxels along the original
+chart normal, versus 28 for Blend, across 8,960 withheld control points.
+It corrected six such errors and introduced seventeen. Its mean nearest
+distance rose to 2.337 from 2.262 voxels. All outputs were saved before
+scoring. These numbers measure agreement with reference meshes under
+precise guide placement. Check the local CT before choosing a fit.
 
 In a comparison on 44 additional curved regions before Anchor was
 developed, Blend had the lowest mean distance to existing reference

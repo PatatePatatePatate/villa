@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9YfAA/TJCpGGDEDoKg5FokNWmfaNb4BxiGEV5gvEw/M='; style-src 'sha256-DLQ1IaJaVA33AwbIQhXjaDmn9rRW2gWHdV/LKwFEIrU='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TJUqvBtarCGL/mYhSxL3VwAqRSFHLbWOFNk9WEgMoEE='; style-src 'sha256-r+TkgQwLu4Zo8WRj7PCRY9MZlc5kOkgaM9lXVu6Lzl8='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Guide patch inspector · Local CT</title>
 <style>
 :root {
@@ -293,6 +293,38 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
   .band-readout span:first-child {flex-basis:100%}
   .band-position {margin-left:0}
 }
+#hints {--lime:#def79a;border:1px solid #536345;border-radius:10px;background:#1a2622;margin-top:12px;padding:12px 14px}
+#hints h3 {margin:0;color:var(--lime);font-size:16px}
+.hint-row,#hint-list li {display:flex;align-items:center;gap:7px 13px}
+.hint-row {flex-wrap:wrap}
+#hint-source,#hint-message,#hint-count,#hint-feedback,#hint-warning {font-size:13px;overflow-wrap:anywhere}
+#hint-source,#hint-base {color:#cedbd5}
+#hints .check {margin-left:auto;--ink:var(--lime)}
+#hints p {margin-top:5px}
+.hint-pick {padding:9px 0 2px;gap:7px 10px}
+.hint-pick>div:first-child {display:flex;flex-wrap:wrap;gap:4px 12px;margin-right:8px;font:13px var(--mono)}
+.hint-pick>label {font-size:13px}
+#hint-depth {width:86px;text-align:center;padding-inline:4px;font:14px var(--mono);background:#101718}
+#hint-depth[aria-invalid=true] {border-color:#faac73}
+#hint-change {font:13px var(--mono)}
+#hint-add {margin-left:auto;color:#1b2b18;background:var(--lime);border-color:transparent}
+#hint-add:enabled:hover {background:#edffc4}
+#hint-add:disabled {background:transparent;color:var(--muted);border-color:#526252;opacity:1}
+#hint-message,#hint-feedback {color:var(--lime)}
+#hint-message.warn,#hint-change.warn,#hint-list .warn,#hint-warning {color:#ffd098}
+#hint-list {list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,238px),1fr));gap:7px;margin:10px 0}
+#hint-list li {min-width:0;gap:0}
+#hint-list li button:first-child {flex:1;text-align:left;font:12px var(--mono);border-radius:6px 0 0 6px}
+#hint-list li button[aria-current] {border-color:var(--lime);background:#31432d}
+#hint-list li button+button {font-size:17px;border-radius:0 6px 6px 0;line-height:1;border-left:0;min-width:40px}
+@media(max-width:650px){
+  #hints {padding:10px}
+  #hint-source {order:3;flex-basis:100%}
+  .hint-pick>div:first-child {flex-basis:100%;margin-right:0}
+  #hint-depth {font-size:16px}
+  #hint-list li button+button {min-width:44px}
+}
+
 </style>
 </head>
 <body class="single">
@@ -476,6 +508,33 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
     <p id="band-help" class="small">Click a knot or step left and right. Hover or use up and down to read CT. <span class="compare">Use Focus ±5 to separate close traces. B−A compares projected depths before rounding.</span></p>
     <p id="band-focus" class="small" hidden></p>
     <p id="band-gaps" role="status" hidden></p>
+    <section id="hints" aria-labelledby="hint-title" hidden>
+      <div class="hint-row">
+        <h3 id="hint-title">Depth hints</h3>
+        <span id="hint-source"></span>
+        <label class="check"><input type="checkbox" id="hint-marks" checked>Hint markers</label>
+      </div>
+      <p class="small" id="hint-help">Click CT on a strip to pick a depth, or move its cursor and press Enter. Set the target along the chart normal in 0.25 voxel steps, from −42 to +42. Choose one knot per cell, at least 8 knots from its edges.</p>
+      <div class="hint-row hint-pick">
+        <div><b id="hint-knot"></b><span id="hint-base"></span></div>
+        <label for="hint-depth">Target depth</label>
+        <div class="group">
+          <button id="hint-less" aria-label="Decrease target by 0.25 voxel">−</button>
+          <input id="hint-depth" type="number" step="0.25" min="-42" max="42" autocomplete="off" placeholder="voxel" aria-describedby="hint-help hint-message">
+          <button id="hint-more" aria-label="Increase target by 0.25 voxel">+</button>
+        </div>
+        <span id="hint-change"></span>
+        <button id="hint-add" disabled>Add hint</button>
+      </div>
+      <p id="hint-message" role="status"></p>
+      <ol id="hint-list" aria-label="Hints included in the download"></ol>
+      <div class="hint-row">
+        <button id="hint-save" class="accent" disabled>Download hints</button>
+        <span id="hint-count"></span><span id="hint-feedback" role="status"></span>
+      </div>
+      <p id="hint-warning" role="status" hidden></p>
+      <p class="small">Only listed hints are exported. The CLI can limit or skip hints based on M7 support. Original guides stay fixed. Review the resulting mesh before use.</p>
+    </section>
   </section>
   <template id="band-template">
     <article>
@@ -609,6 +668,16 @@ async function parsePacket(text,ticket){
       ['rows','cols'].every(k=>Array.isArray(source[k])&&source[k].length<=raw.sections.length),
       'Invalid guide transect format, bounds or counts.');
   }
+  const hintBase=raw.hint_base;
+  if(hintBase!==undefined){
+    need(hintBase?.format==='vc-guide-hint-base-v1'&&Object.keys(hintBase).length===2&&
+      typeof hintBase.sha256==='string'&&hintBase.sha256.length===64&&/^[0-9a-f]{64}$/.test(hintBase.sha256),
+      'Invalid hint base. Expected a vc-guide-hint-base-v1 digest.');
+    need(surfaceID(raw.surface_uuid)&&source&&['Anchor','Blend'].includes(raw.methods[0].name)&&
+      raw.methods.some(m=>m.name==='Guarded'),
+      'Hints require a saved Anchor or Blend surface, Guarded and guide transects.');
+  }
+
   const total=raw.methods.length+raw.sections.length+(source?source.rows.length+source.cols.length:0);
   let progress=0;
   async function decodeImage(item,key,w,h){
@@ -653,10 +722,10 @@ async function parsePacket(text,ticket){
   }
   const transects=source?{row:await readBands('row',cols),col:await readBands('col',rows)}:null;
   const surfaceUUID=surfaceID(raw.surface_uuid)?raw.surface_uuid:null;
-  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic,surfaceUUID,transects};
+  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic,surfaceUUID,transects,hintBase:hintBase?.sha256};
 }
 function release(){
-  data=null;resetRequests();resetBands();
+  data=null;resetRequests();resetBands();resetHints();
   if(frame)cancelAnimationFrame(frame);
   frame=0;drag=null;hit=null;located=null;point={row:0,col:0};xy={x:160,y:160};
   faceView=null;xyView=view(XY);pair=[];
@@ -1031,7 +1100,7 @@ function describe(){
   $('site-name').textContent=(s.label?s.label+' · ':'')+rc(s)+' · Z '+s.z;
   $('position').textContent=digits(section+1)+' / '+digits(sz);
   $('earlier').disabled=section===0;$('later').disabled=section===sz-1;
-  describeLocations();describeRequest();syncBands();
+  describeLocations();describeRequest();syncBands();updateHint();
   for(const [i,button] of [...$('gallery').children].entries()){
     if(i===section)button.setAttribute('aria-current','true');
     else button.removeAttribute('aria-current');
@@ -1225,14 +1294,15 @@ function saveRequests(){
      pending.some((p,i)=>pending.findIndex(other=>same(other,p))!==i))return;
   const request={format:'vc-guide-sections-v1',surface_uuid:data.surfaceUUID,shape:[data.rows,data.cols],
     sites:pending.map(p=>[p.row,p.col])};
+  downloadJSON('guide-sections.json',request);
+  $('request-feedback').textContent='Requested download of guide-sections.json · '+pending.length+' / 12.';
+}
+function downloadJSON(name,request){
   const anchor=document.createElement('a');
   const url=URL.createObjectURL(new Blob([JSON.stringify(request)+'\n'],{type:'application/json'}));
-  anchor.href=url;anchor.download='guide-sections.json';
+  anchor.href=url;anchor.download=name;
   document.body.append(anchor);
-  try{
-    anchor.click();
-    $('request-feedback').textContent='Requested download of guide-sections.json · '+pending.length+' / 12.';
-  }finally{anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+  try{anchor.click()}finally{anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 }
 function drawPending(ctx,x,y){
   ctx.beginPath();
@@ -1307,13 +1377,13 @@ function makeBand(axis){
   c.onpointerleave=c.onpointercancel=()=>hover(null);
   c.onclick=e=>{
     const {i,d}=sample(e);
-    b.depth=d;moveAlong(b,i);
+    b.depth=d;moveAlong(b,i);pickHint(b);
   };
   c.onkeydown=e=>{
     if(e.altKey||e.ctrlKey||e.metaKey||!c.isConnected)return;
     const step=e.shiftKey?10:1,at=Math.round(point[other]);
     const next={ArrowLeft:at-step,ArrowRight:at+step,Home:0,End:width-1,Enter:at}[e.key];
-    if(next!==undefined)moveAlong(b,next);
+    if(next!==undefined){moveAlong(b,next);if(e.key==='Enter')pickHint(b)}
     else if(e.key==='ArrowUp'||e.key==='ArrowDown'||e.key==='0'){
       b.depth=e.key==='0'?0:clamp(b.depth+(e.key==='ArrowUp'?-step:step),-depthSpan(),depthSpan());
       hover(null);
@@ -1451,6 +1521,7 @@ function drawBand(b){
     const label=pair.length===1?'Fit ':side?'B ':'A ';
     b.values[side+1].textContent=label+(depth===null?'gap':signed(depth));
   }
+  drawHints(b,ctx,x,y,span);
 }
 for(const id of traceIDs)$(id).onchange=schedule;
 $('trace-wide').onchange=bandWidths;
@@ -1462,7 +1533,7 @@ $('trace-depth').onchange=()=>{
     labels.firstElementChild.textContent='−'+span;
     labels.lastElementChild.textContent='+'+span;
   }
-  syncBands();schedule();
+  syncBands();updateHint();schedule();
 };
 window.addEventListener('resize',()=>{if(bands.length)bandWidths()});
 $('band-add').onclick=()=>{
@@ -1475,6 +1546,179 @@ $('band-review').onclick=()=>{
   $('requests').querySelector('summary').focus();
   $('requests').scrollIntoView({block:'nearest'});
 };
+
+// Bind every edit to the original first mesh. The A/B display order and
+// the list of requested XY sections have no bearing on the exported hints.
+const hints=[];
+let hintKnot=null;
+const targetDepth=v=>Number.isFinite(v)&&Math.abs(v)<=42&&Number.isInteger(4*v);
+const sameCell=(p,q)=>Math.floor(p.row/80)===Math.floor(q.row/80)&&Math.floor(p.col/80)===Math.floor(q.col/80);
+const signedHint=v=>(v>0?'+':'')+v.toFixed(2);
+function hintSite(p){
+  if(!interior(p))return {error:'Choose an interior integer knot on a transect.'};
+  const r=p.row%80,c=p.col%80;
+  if(r<8||r>72||c<8||c>72)
+    return {error:'Keep 8 knots from cell edges. Here use R'+(p.row-r+8)+'–'+(p.row-r+72)+
+      ' and C'+(p.col-c+8)+'–'+(p.col-c+72)+'.'};
+  const a=data.transects.row.find(t=>t.index===p.row)?.offsets[0][p.col];
+  const b=data.transects.col.find(t=>t.index===p.col)?.offsets[0][p.row];
+  if(a===undefined&&b===undefined)return {error:'The probe is off both saved lines. Pick a knot on a CT strip.'};
+  if(a===null||b===null)return {error:'The original depth is missing at this knot. Choose a covered knot.'};
+  if(a!==undefined&&b!==undefined&&a!==b)return {error:'The two stored depths disagree. Regenerate the review.'};
+  return {base:a??b};
+}
+function hintDraft(){
+  const {base,error}=hintSite(point);
+  const index=hints.findIndex(h=>same(h,point)),depth=$('hint-depth').valueAsNumber;
+  const occupied=index<0&&hints.find(h=>sameCell(h,point));
+  const blocked=error||(hit?'The contour selected a triangle. Pick a knot on a CT strip.':
+    !bands.some(b=>b.line?.index===point[b.axis])?'Pick a knot on one of the displayed transects.':occupied?'One hint per cell. Remove '+rc(occupied)+' before choosing another knot here.':
+    index<0&&hints.length>=12?'All 12 hints are in use. Remove one to add another.':'');
+  const valid=!blocked&&targetDepth(depth)&&!!hintKnot&&same(hintKnot,point);
+  const delta=depth-base,large=valid&&Math.abs(delta)>6;
+  return {index,depth,base,blocked,valid,delta,large,changed:valid&&hints[index]?.depth!==depth};
+}
+function resetHints(){
+  hints.length=0;hintKnot=null;
+  $('hints').hidden=true;
+  $('hint-depth').value='';
+  $('hint-source').removeAttribute('title');
+  $('hint-add').disabled=$('hint-save').disabled=true;
+  for(const name of ['source','base','knot','change','message','feedback','list','count','warning'])
+    $('hint-'+name).replaceChildren();
+}
+function updateHint(){
+  if(!data?.hintBase)return;
+  const input=$('hint-depth');
+  if(!hintKnot||!same(hintKnot,point)){
+    hintKnot={...point};
+    input.value=hints.find(h=>same(h,point))?.depth??'';
+  }
+  const {index,depth,base,blocked,valid,delta,large,changed}=hintDraft();
+  const filled=input.value!==''||input.validity.badInput;
+  $('hint-feedback').textContent='';
+  $('hint-source').textContent='Original · '+data.methods[0].name+' · '+data.hintBase.slice(0,10)+'…';
+  $('hint-knot').textContent=rc(point);
+  $('hint-base').textContent=base===undefined?'':'○ '+data.methods[0].name+' '+signedHint(base)+' vx';
+  input.disabled=!!blocked;
+  input.setAttribute('aria-invalid',String(filled&&!blocked&&!valid));
+  $('hint-less').disabled=!valid||depth<=-42;
+  $('hint-more').disabled=!valid||depth>=42;
+  $('hint-change').textContent=valid?'Change '+signedHint(delta)+' vx':'';
+  $('hint-change').classList.toggle('warn',large);
+  $('hint-add').textContent=index<0?'Add hint':'Update hint';
+  $('hint-add').disabled=!changed;
+  const message=$('hint-message');
+  message.classList.toggle('warn',!!blocked||filled&&!valid||large);
+  message.textContent=blocked||(!valid?(filled?'Use a multiple of 0.25 between −42 and +42.':
+    'Pick a target depth. The circle marks the original projection.'):
+    (large?'Large change over 6 voxels. Check for a neighboring sheet. ':'')+
+    (Math.abs(depth)>depthSpan()?'Target outside the current view. Choose Full ±44. ':'')+
+    (changed?'◇ Draft only. '+(index<0?'Add':'Update')+' the hint to include it.':
+      '◆ Already in the list. Change the target to revise it.'));
+  for(const [i,li] of [...$('hint-list').children].entries()){
+    if(i===index)li.firstChild.setAttribute('aria-current','location');
+    else li.firstChild.removeAttribute('aria-current');
+  }
+  schedule();
+}
+function renderHints(){
+  const ticket=epoch,box=$('hint-list');
+  box.replaceChildren();
+  let large=0;
+  hints.forEach((p,i)=>{
+    const li=document.createElement('li'),jump=document.createElement('button'),remove=document.createElement('button');
+    const flag=Math.abs(p.depth-hintSite(p).base)>6;
+    if(flag)large++;
+    const name=digits(i+1)+' · '+rc(p)+' · '+signedHint(p.depth);
+    jump.textContent=name+(flag?' !':'');remove.textContent='×';
+    jump.classList.toggle('warn',flag);
+    jump.setAttribute('aria-label','Edit hint '+name+(flag?', large change':''));
+    remove.setAttribute('aria-label','Remove hint '+name);
+    jump.onclick=()=>{
+      if(ticket!==epoch||hints[i]!==p)return;
+      $('probe').checked=true;hintKnot=null;
+      moveProbe(p.row,p.col,true);
+      $('hint-depth').focus();
+    };
+    remove.onclick=()=>{
+      if(ticket!==epoch||hints[i]!==p)return;
+      hints.splice(i,1);
+      if(same(p,point))hintKnot=null;
+      renderHints();updateHint();
+      $('hint-feedback').textContent='Removed '+rc(p)+'.';
+      (box.children[Math.min(i,hints.length-1)]?.lastChild||$('hint-marks')).focus();
+    };
+    li.append(jump,remove);box.append(li);
+  });
+  $('hint-count').textContent=hints.length+' / 12';
+  $('hint-save').disabled=!hints.length;
+  $('hint-warning').hidden=!large;
+  $('hint-warning').textContent=large?(large===1?'1 listed hint changes':large+' listed hints change')+
+    ' the depth by over 6 voxels. Check the marked positions for a sheet jump.':'';
+}
+function setupHints(){
+  if(!data.hintBase)return;
+  $('hints').hidden=false;
+  $('hint-source').title='Surface '+data.surfaceUUID+' · Base SHA256 '+data.hintBase;
+  $('hint-marks').checked=true;
+  renderHints();
+}
+function pickHint(b){
+  if(!data?.hintBase||!b.canvas.isConnected||point[b.axis]!==b.line.index||$('hint-depth').disabled)return;
+  $('hint-depth').value=b.depth;
+  updateHint();
+}
+
+function drawHints(b,ctx,x,y,span){
+  if(!data.hintBase||!$('hint-marks').checked)return;
+  ctx.save();
+  function mark(p,d,r,style){
+    if(p[b.axis]!==b.line.index||!Number.isFinite(d)||Math.abs(d)>span)return;
+    const u=x(p[b.other]),v=y(d);
+    ctx.beginPath();
+    if(style==='source')ctx.arc(u,v,r,0,Math.PI*2);
+    else{
+      ctx.moveTo(u,v-r);ctx.lineTo(u+r,v);
+      ctx.lineTo(u,v+r);ctx.lineTo(u-r,v);ctx.closePath();
+    }
+    ctx.lineWidth=4;ctx.strokeStyle='#111911';ctx.stroke();
+    ctx.lineWidth=1.8;ctx.strokeStyle=ctx.fillStyle='#def79a';ctx.stroke();
+    if(style==='included')ctx.fill();
+  }
+  for(const p of hints)mark(p,p.depth,4,'included');
+  const {base,depth,changed}=hintDraft();
+  mark(point,base,5,'source');
+  if(changed)mark(point,depth,8,'draft');
+  ctx.restore();
+}
+$('hint-marks').onchange=schedule;
+$('hint-depth').oninput=updateHint;
+for(const [id,step] of [['hint-less',-.25],['hint-more',.25]]){
+  $(id).onclick=()=>{
+    if(!data?.hintBase||$(id).disabled)return;
+    const n=$('hint-depth').valueAsNumber+step;
+    if(targetDepth(n)){$('hint-depth').value=n;updateHint()}
+  };
+}
+$('hint-add').onclick=()=>{
+  if(!data?.hintBase)return;
+  const {index,depth,changed}=hintDraft();
+  if(!changed)return;
+  const p={row:point.row,col:point.col,depth};
+  if(index<0)hints.push(p);
+  else hints[index]=p;
+  renderHints();updateHint();
+  $('hint-feedback').textContent=(index<0?'Added ':'Updated ')+rc(p)+'.';
+};
+$('hint-save').onclick=()=>{
+  if(!data?.hintBase||!hints.length||hints.length>12||
+     hints.some((p,i)=>!targetDepth(p.depth)||hintSite(p).error||hints.findIndex(h=>sameCell(h,p))!==i))return;
+  downloadJSON('guide-hints.json',{format:'vc-guide-hints-v1',surface_uuid:data.surfaceUUID,
+    shape:[data.rows,data.cols],base_sha256:data.hintBase,hints});
+  $('hint-feedback').textContent='Requested download of guide-hints.json.';
+};
+
 
 function openCase(){
   const {rows,cols,methods}=data,single=methods.length===1;
@@ -1495,7 +1739,7 @@ function openCase(){
   }
   for(const id of ['line-a','line-b','probe','sites'])$(id).checked=true;
   $('contrast').value='1';$('divider').value=50;
-  setupRequests();setupBands();
+  setupRequests();setupBands();setupHints();
   $('workspace').hidden=false;
   gallery();displayMode(!single&&innerWidth<545);selectSection(0);
 }

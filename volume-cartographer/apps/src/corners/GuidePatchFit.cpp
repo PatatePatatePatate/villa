@@ -154,14 +154,78 @@ int spread(std::span<const section::GuideView> views, int cols, nlohmann::json& 
     return peak > 0 ? index : -1;
 }
 
+vcr::tifxyz::Surface applyHints(Anchors guides, const Chart& chart, const CornerOptions& options,
+                                const GuideCorrection& request, const Estimate& original,
+                                std::span<const float> global, std::span<const float> guarded,
+                                std::vector<float>& stack, const Volume& ct, CornerInspection& inspection)
+{
+    // Reject stale edits even when two prediction arrays claim the same
+    // volume UUID. Validate the entire input surface and its control.
+    if (!std::ranges::equal(original.xyz, request.base) || !std::ranges::equal(guarded, request.guarded))
+        throw std::invalid_argument("the M7 replay did not reproduce both saved meshes");
+    const int h = chart.rows, w = chart.cols;
+    NaturalFrame frame(guides, chart);
+    std::vector<float> disagreement(h * w);
+    for (int i = 0; i < h * w; ++i) {
+        double shift = 0;
+        for (int d = 0; d < 3; ++d) {
+            const int j = 3 * i + d;
+            shift += frame.n[j] * (double(global[j]) - guarded[j]);
+        }
+        disagreement[i] = static_cast<float>(std::abs(shift));
+    }
+    auto update = adjustGuideDepths(h, w, original.depth, stack, disagreement, request.readings);
+    auto adjusted = frame.place(std::move(update.depth));
+    checkGuides(chart, guides, adjusted.xyz);
+    auto report = normalReport(chart, stack, adjusted.depth, checkFaces(chart, adjusted.xyz));
+    std::vector<float>().swap(stack);
+
+    const auto& base = guideInfo(options.guideFit);
+    const std::array views{section::GuideView{adjustedInfo.name, adjusted.xyz},
+                           section::GuideView{base.name, original.xyz}};
+    auto& fit = report.metrics;
+    fit["guide_fit"] = adjustedInfo.option;
+    fit["compared_guides"] = {adjustedInfo.name, base.name};
+    spread(views, w, fit);
+    auto& record = fit["hint_update"];
+    record = {{"surface_uuid", request.surfaceUuid}, {"guarded_uuid", request.guardedUuid},
+              {"base_sha256", request.baseSha256}, {"clipped", update.clipped}};
+    std::vector<std::array<int, 2>> sites;
+    int limited = 0;
+    bool large = false;
+    for (std::size_t k = 0; k < request.readings.size(); ++k) {
+        const auto [row, col, depth] = request.readings[k];
+        const int i = row * w + col;
+        sites.push_back({row, col});
+        if (update.limited[k] != depth) ++limited;
+        large |= std::abs(depth - original.depth[i]) > 6.;
+        record["readings"].push_back({{"row", row}, {"col", col}, {"depth", depth},
+            {"base", original.depth[i]}, {"limited", update.limited[k]},
+            {"applied", adjusted.depth[i]}, {"weight", update.trust[k]}});
+    }
+    record["limited_readings"] = limited;
+    if (large) report.flags.emplace_back("hint differs by more than six voxels");
+    if (limited) report.flags.emplace_back("hint limited using M7 support");
+    if (update.clipped) report.flags.emplace_back("adjusted depths clipped at the search limit");
+    CornerInspection completed;
+    completed.sections = section::reviewSelectedGuidePatch(ct, h, w, views, sites, &chart);
+    inspection = std::move(completed);
+    auto meta = metadata(options, chart, adjustedInfo.method, std::move(report));
+    return vcr::tifxyz::Surface(h, w, std::move(adjusted.xyz), {}, std::move(meta));
+}
+
 } // namespace
 
 vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
-    const Volume& m7, const CornerOptions& options, CornerInspection* inspection, const Volume* ct)
+    const Volume& m7, const CornerOptions& options, CornerInspection* inspection, const Volume* ct,
+    const GuideCorrection* correction)
 {
     using enum GuideFit;
     const int h = chart.rows, w = chart.cols;
     const auto selected = options.guideFit;
+    if (correction && (!inspection || !ct || (selected != Anchor && selected != Blend) ||
+                       options.allowSparse || correction->readings.empty()))
+        throw std::invalid_argument("hints require a complete Anchor or Blend review");
     const bool paired = options.compareGuides;
     const bool cells = selected == Guarded || selected == Blend || selected == Anchor;
     const bool wantBlend = cells && (selected != Guarded || paired);
@@ -195,6 +259,9 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
                 get(Anchor) = frame.place(fitAnchorPhase(h, w, stack, get(Blend).depth));
         }
     }
+    if (correction)
+        return applyHints(guides, chart, options, *correction, saved, get(Global).xyz, get(Guarded).xyz,
+                          stack, *ct, *inspection);
     const auto describe = [&](GuideFit mode, double cosine, bool comparing) {
         auto& estimate = get(mode);
         auto report = mode == Guarded

@@ -20,8 +20,9 @@ T square(T x) { return x * x; }
 // Profiles are contiguous rows, each with kDepth entries. Each separable
 // pass rounds back to input precision. Profiles replicate their endpoints,
 // while depth fields and edge weights reflect around the half-sample.
-inline void blurAxis(const cv::Mat1f& src, cv::Mat1f& dst, int length, int stride,
-                     double sigma, bool reflect = false)
+template<class T>
+void blurAxis(const cv::Mat_<T>& src, cv::Mat_<T>& dst, int length, int stride,
+              double sigma, bool reflect = false)
 {
     const int radius = static_cast<int>(4 * sigma + 0.5);
     std::vector<double> kernel(radius + 1);
@@ -33,8 +34,8 @@ inline void blurAxis(const cv::Mat1f& src, cv::Mat1f& dst, int length, int strid
     for (auto& v : kernel) v /= norm;
 
     dst.create(src.size());
-    const float* in = src[0];
-    float* out = dst[0];
+    const T* in = src[0];
+    T* out = dst[0];
     // Extend the endpoints once per line, then process contiguous lanes
     // of the same kernel tap without changing the order of summation.
     std::vector<double> padded(length + 2 * radius), sum(length);
@@ -58,7 +59,7 @@ inline void blurAxis(const cv::Mat1f& src, cv::Mat1f& dst, int length, int strid
                 for (int i = 0; i < length; ++i)
                     sum[i] += kernel[d] * (line[i - d] + line[i + d]);
             for (int i = 0; i < length; ++i)
-                out[base + lane + i * stride] = static_cast<float>(sum[i]);
+                out[base + lane + i * stride] = static_cast<T>(sum[i]);
         }
     }
 }
@@ -73,21 +74,23 @@ inline cv::Mat1f smooth(const cv::Mat1f& src, int rows, int cols, double lateral
     return a;
 }
 
-inline void validateProfiles(std::span<const float> profiles)
+inline void validateProfiles(std::span<const float> profiles, bool allowConstant = false)
 {
     if (profiles.empty() || std::any_of(profiles.begin(), profiles.end(), [](float v) { return !(v >= 0 && v <= 1); }))
         throw std::invalid_argument("Expected finite prediction scores in [0,1]");
+    if (allowConstant) return;
     const auto [low, high] = std::minmax_element(profiles.begin(), profiles.end());
     if (*low == *high)
         throw std::invalid_argument("Constant prediction field");
 }
 
-inline void validateWideProfiles(int rows, int cols, std::span<const float> profiles)
+constexpr bool wideAxis(int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; }
+
+inline void validateWideProfiles(int rows, int cols, std::span<const float> profiles, bool allowConstant = false)
 {
-    const auto valid = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
-    if (!valid(rows) || !valid(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
+    if (!wideAxis(rows) || !wideAxis(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
         throw std::invalid_argument("Expected 81..641 samples per axis in steps of 80, with 89 depths");
-    validateProfiles(profiles);
+    validateProfiles(profiles, allowConstant);
 }
 
 } // namespace vc::snap::profile_detail

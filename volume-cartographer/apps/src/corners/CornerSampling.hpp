@@ -39,6 +39,20 @@ inline void checkVolume(const vcr::zarr::OpenedArray& volume, bool ct)
         throw std::invalid_argument("sample grid does not match the stored array");
 }
 
+// The standard fit and a replay for local corrections must enforce the
+// same dtype, level and registration checks before sampling any profiles.
+inline void checkInputs(const vcr::zarr::OpenedArray& m7, const vcr::zarr::OpenedArray* ct,
+                        bool distinct)
+{
+    checkVolume(m7, false);
+    if (!ct) return;
+    checkVolume(*ct, true);
+    if (ct->meta.shape != m7.meta.shape)
+        throw std::invalid_argument("CT and M7 level-zero shapes must match");
+    if (distinct && (ct == &m7 || (!m7.location.empty() && ct->location == m7.location)))
+        throw std::invalid_argument("CT must be distinct from M7");
+}
+
 inline float sampleRange(const vcr::zarr::OpenedArray& volume)
 {
     return volume.meta.type.itemsize == 1 ? 255.f : 65535.f;

@@ -1,9 +1,12 @@
 #pragma once
 
+#include "GuideAdjustment.hpp"
 #include "CornerSurface.hpp"
 
 #include <array>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace vc::snap {
@@ -13,6 +16,15 @@ struct GuideFitInfo {
     const char* name;
     const char* option;
     const char* method;
+};
+
+// Adjusted surfaces are valid for inspection, never a starting estimator.
+inline constexpr GuideFitInfo adjustedInfo{GuideFit::Adjusted, "Adjusted", "adjusted", "guide-patch-adjusted-v1"};
+
+struct GuideCorrection {
+    std::string surfaceUuid, guardedUuid, baseSha256;
+    std::span<const float> base, guarded;
+    std::span<const GuideReading> readings;
 };
 
 inline constexpr std::array guideFits{
@@ -31,6 +43,7 @@ inline const GuideFitInfo& guideInfo(GuideFit mode)
 
 inline const GuideFitInfo& guideMethod(std::string_view method)
 {
+    if (method == adjustedInfo.method) return adjustedInfo;
     for (const auto& entry : guideFits)
         if (entry.method == method) return entry;
     throw std::invalid_argument("expected a saved rectangular guide patch");
