@@ -304,6 +304,21 @@ TEST_CASE("A repeated physical calibration on the first level keeps the series u
     CHECK(repeated.spacingUm == first.spacingUm);
 }
 
+TEST_CASE("A comparison needs inspection and the path grid must match its guide count")
+{
+    Fixture f;
+    const auto volume = f.open();
+    CornerInspection review;
+    f.options.comparePaths = true;
+    CHECK_THROWS_AS((void)surfaceFromCorners(plane, *volume, f.options), std::invalid_argument);
+    CHECK_THROWS_AS((void)surfaceFromCorners(plane, *volume, f.options, &review), std::invalid_argument);
+    f.options.pathConsensus = true;
+    f.options.comparePaths = false;
+    CHECK_THROWS_AS((void)surfaceFromCorners(plane, *volume, f.options), std::invalid_argument);
+    CHECK(review.offsets.empty());
+    CHECK(review.alternativeOffsets.empty());
+}
+
 TEST_CASE("A curved guide grid uses cardinal cubics across the central lines")
 {
     GuideCoordinates points;
@@ -366,6 +381,30 @@ TEST_CASE("Nine guides fit one unreviewed patch with locked center and middle ed
         for (int a = 0; a < 3; ++a)
             CHECK(out.xyz()[3 * i + a] == guides[j][a]);
     }
+
+    CHECK(review.alternativeOffsets.empty());
+    CHECK(!meta.at("corner_fit").contains("fit_method"));
+    auto compare = options;
+    compare.comparePaths = true;
+    CornerInspection both;
+    const auto shown = surfaceFromGuides(guides, *m7.array, compare, &both);
+    CHECK(std::equal(out.xyz().begin(), out.xyz().end(), shown.xyz().begin()));
+    CHECK(both.offsets == review.offsets);
+    CHECK(both.m7 == review.m7);
+    REQUIRE(both.alternativeOffsets.size() == both.offsets.size());
+    const auto& stats = shown.metadata().extra.at("corner_fit");
+    CHECK(stats.at("fit_method") == "phase");
+    CHECK(stats.at("flags") == meta.at("corner_fit").at("flags"));
+    CHECK(stats.at("review_priority") == meta.at("corner_fit").at("review_priority"));
+    compare.pathConsensus = true;
+    CornerInspection swapped;
+    const auto path = surfaceFromGuides(guides, *m7.array, compare, &swapped);
+    CHECK(path.metadata().extra.at("review_status") == "unreviewed");
+    CHECK(path.metadata().extra.at("method") == "nine-guide-path-v1");
+    CHECK(swapped.offsets == both.alternativeOffsets);
+    CHECK(swapped.alternativeOffsets == both.offsets);
+    CHECK(path.metadata().extra.at("corner_fit").at("path_disagreement_cell") ==
+          stats.at("path_disagreement_cell"));
 
     options.cols = 81;
     CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);

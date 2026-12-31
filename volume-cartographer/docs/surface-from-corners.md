@@ -209,6 +209,53 @@ CT readings are display values from 0 to 255. M7 uses its original 0 to
 255 scale, shown as 0 to 1. If CT has no measurable contrast, check the
 input and its registration. Omit `--ct` for an M7-only view.
 
+### Compare the two proposed paths
+
+With `--compare-paths`, the solid curve is the saved surface. The pink
+dashed curve shows how another estimator would follow the same profiles.
+For example, to keep the default phase fit and inspect the path estimate
+alongside it, start from points about 160 native voxels apart and run
+
+```sh
+build-corners/bin/vc_surface_from_corners \
+  --points points.json --ids 41 13 77 5 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr \
+  --rows 81 --cols 81 --review compare-review --compare-paths \
+  --ct /path/to/level-zero-scan.zarr
+```
+
+* **Inspect the disagreement.** Open `compare-review/profiles.json` in
+  the [inspector](../scripts/inspect_corners.html). Choose **Absolute Δ**
+  for a map of absolute differences in normal offset. Click **Largest
+  difference** to visit the largest value, with ties broken in row order.
+  Move along both sections and compare the underlying scan. The difference
+  is in native voxels. It is not a probability or a distance to the true sheet.
+* **Choose what to save.** Add `--path-consensus` and choose a different
+  output directory to save the experimental path fit. With both flags the
+  phase curve becomes the comparison. The `--path-consensus` option also
+  works with `--output` or `--dry-run` alone. `--compare-paths` needs
+  `--review`. A comparison writes one mesh, never two. A failed geometry
+  check on either curve stops the paired export.
+* **Use the tested lattice.** Either option requires 81 × 81 knots for
+  four points or 161 × 161 for nine. For nine use `--guide-grid` and
+  omit `--rows` and `--cols`. No automatic resizing occurs. The original
+  four-point mode still accepts rectangular grids without these flags.
+
+The options add `fit_method` (`phase` or `path`) to the review and command
+diagnostics. The optional `alternative_offsets` in the review are a second
+row-major array on the same grid with identical fixed points. With a
+comparison, `mean_path_disagreement` and `max_path_disagreement` summarize
+the absolute difference. `path_disagreement_cell` gives the zero-based
+row and column of the first maximum. Flags, priority, weak point, M7 and CT
+at the fit always refer to the saved mesh. Queuing files with explicit
+methods requires the browser's local Web Crypto digest API. Opening one
+file at a time does not.
+
+Keep **Show weak area** and whole-surface inspection in the workflow.
+Both fits can follow the same wrong sheet. The maximum difference often
+falls at an edge, where the normal can miss the intended layer.
+
 ### Review a group of similar patches
 
 Give each proposal a separate output directory. In your file manager,
@@ -376,3 +423,45 @@ The table uses unrounded Python proposals. On the same sites the native
 command kept all 288 guides fixed and every one of the 829,472 output
 positions lay within 0.0015 voxel of the Python fit. Review the sheet
 in CT even when the joins look smooth.
+
+## Experimental path consensus
+
+Starting at each guide, follow the local phase shifts outward along the
+grid. At a knot, combine estimates arriving from the row and column
+directions, giving less weight to paths across weak responses. Combine
+the resulting guide estimates with a robust weighted average. A smoothed
+correction nudges the phase solution toward that consensus, with less
+movement where the existing fit already has strong M7 support. For this
+estimator the initial phase pass uses the four-point regularization on
+both sizes. The default nine-guide phase fit uses stronger bending and
+weaker ridge attraction.
+
+These comparisons reuse previously opened sites. The estimator was
+designed on 32 other four-guide patches. All placements were simulated
+from existing surface coordinates. The units are mean symmetric distance
+to the opposing triangles, in native voxels.
+
+| Panel | Default phase | Path consensus | Lower mean with paths |
+|---|---:|---:|---:|
+| Remaining 64 four-guide sites from four scrolls | 2.666 | 2.390 | 39 of 64 |
+| 64 four-guide ATLAS sites | 1.854 | 1.775 | 34 of 64 |
+| 32 nine-guide sites | 3.197 | 3.073 | 16 of 32 |
+
+On ATLAS the overall number of distances over ten voxels fell from 2,268
+to 2,063, compared with 906 for the Scrollphase adaptation. On PHerc0846A
+alone it rose from 1,578 to 1,725. The largest-disagreement location landed
+on an edge in 33 of 64 cases. Its 11 × 11 neighborhood, clipped at edges,
+identified a distance above ten voxels on only one of the eight affected
+phase sites. The weak-support neighborhood found the same one. Neither
+rule can clear a patch for use.
+
+On the wider sites the range of plausible mean improvements included zero.
+The path fit increased excess turn near joins on 25 of 32 patches. Keep
+the default nine-point fit when smooth joins matter.
+
+On the 64 earlier four-guide sites and all 32 nine-guide sites, the native
+comparison ran in both save directions. Switching estimators swapped the
+offsets exactly. The default mesh matched the earlier native output at
+all 1,249,376 vertices. The path mesh differed from the Python path fit
+by at most 0.00285 voxel in XYZ. This measures implementation agreement.
+It cannot validate the choice of sheet.

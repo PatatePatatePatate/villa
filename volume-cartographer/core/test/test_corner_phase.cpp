@@ -145,4 +145,57 @@ TEST_CASE("guide phase requires a varying 161 by 161 grid of finite scores")
     }
 }
 
+TEST_CASE("path phase follows a partially visible sheet across an entire regular lattice")
+{
+    for (int n : {81, 161}) {
+        std::vector<float> profiles(n * n * depth);
+        auto bell = [](double z) { return std::exp(-0.5 * z * z); };
+        for (int r = 0; r < n; ++r) {
+            for (int c = 0; c < n; ++c) {
+                const double h = 9 * std::sin(std::numbers::pi * c / 80) + 5 * std::sin(std::numbers::pi * r / 80);
+                const double a = std::sin(c / 17.);
+                for (int d = 0; d < depth; ++d) {
+                    const double z = d - 44 - h;
+                    const double score = (0.1 + 0.9 * a * a) * bell(z / 1.7)
+                                       + bell((z - 14) / 1.7) + bell((z + 14) / 1.7);
+                    profiles[(r * n + c) * depth + d] = static_cast<float>(std::min(score, 1.));
+                }
+            }
+        }
+
+        const auto h = vc::snap::fitPathPhase(n, n, profiles);
+        REQUIRE(h.size() == static_cast<std::size_t>(n * n));
+        CHECK(std::all_of(h.begin(), h.end(), [](float v) { return std::abs(v) <= 42.f; }));
+        for (int r = 0; r < n; r += 80)
+            for (int c = 0; c < n; c += 80)
+                CHECK(h[r * n + c] == 0.f);
+
+        // Independent Python path predictions, including an unlocked boundary
+        // and a vertex on the far side of the middle guides in the larger grid.
+        CHECK(std::abs(h[40] - (n == 81 ? 8.086836f : 8.122734f)) < 0.001f);
+        CHECK(std::abs(h[20 * n + 63] - (n == 81 ? 9.140984f : 9.200534f)) < 0.001f);
+        CHECK(std::abs(h[(n - 4) * n + n - 9] - (n == 81 ? 3.174928f : -2.205019f)) < 0.001f);
+    }
+}
+
+TEST_CASE("path phase requires four or nine regular guides and valid prediction scores")
+{
+    using std::invalid_argument;
+    using vc::snap::fitPathPhase;
+    std::vector<float> input(81 * 81 * depth, 0.5f);
+    CHECK_THROWS_AS((void)fitPathPhase(81, 81, input), invalid_argument);
+    input.front() = 0.f;
+    CHECK_THROWS_AS((void)fitPathPhase(81, 81, std::span(input).subspan(1)), invalid_argument);
+    CHECK_THROWS_AS((void)fitPathPhase(161, 161, input), invalid_argument);
+    CHECK_THROWS_AS((void)fitPathPhase(rows, cols, ridgeProfiles()), invalid_argument);
+    for (float v : {-0.001f, 1.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        input.back() = v;
+        CHECK_THROWS_AS((void)fitPathPhase(81, 81, input), invalid_argument);
+    }
+    input.back() = 0.f;
+    input.resize(81 * 161 * depth, 0.f);
+    CHECK_THROWS_AS((void)fitPathPhase(81, 161, input), invalid_argument);
+    CHECK_THROWS_AS((void)fitPathPhase(161, 81, input), invalid_argument);
+}
+
 } // namespace

@@ -379,10 +379,23 @@ vcr::tifxyz::Surface fitSurface(
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
     static_assert(N == 4 || N == 9);
     const auto chart = scaffold(anchors, options);
+    const int h = chart.rows, w = chart.cols;
+    if (options.comparePaths && !inspection)
+        throw std::invalid_argument("path comparison requires a review");
+    if (options.pathConsensus || options.comparePaths) {
+        // A 161 x 161 four-corner chart must not acquire five extra pins.
+        constexpr int size = N == 4 ? 81 : 161;
+        if (h != size || w != size)
+            throw std::invalid_argument(N == 4 ? "path fitting requires --rows 81 --cols 81 for four points"
+                                               : "path fitting requires a 161 x 161 nine-guide chart");
+    }
     checkSupport(chart, m7, options.allowSparse, "M7");
     const auto stack = profiles(chart, m7, "M7");
-    const int h = chart.rows, w = chart.cols;
-    const auto offsets = N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
+    const auto solve = [&](bool paths) {
+        if (paths) return fitPathPhase(h, w, stack);
+        return N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
+    };
+    const auto offsets = solve(options.pathConsensus);
     std::vector<float> xyz = chart.xyz;
     int hits = 0, atLimit = 0;
     float maxStep = 0;
@@ -412,9 +425,31 @@ vcr::tifxyz::Surface fitSurface(
     if (support < .70) flags.emplace_back("weak M7 support");
     if (atLimit) flags.emplace_back("normal search limit reached");
     if (maxStep > 3.5f) flags.emplace_back("large adjacent changes in depth");
+    double totalDifference = 0;
+    double maxDifference = 0;
+    int peak = 0;
     if (inspection) {
         CornerInspection review;
         review.offsets = offsets;
+        if (options.comparePaths) {
+            // Keep the saved fit, flags and priority independent of the overlay.
+            review.alternativeOffsets = solve(!options.pathConsensus);
+            auto other = chart.xyz;
+            for (int i = 0; i < h * w; ++i) {
+                const float dz = review.alternativeOffsets[i];
+                if (!(std::abs(dz) <= radius - 2) ||
+                    ((i / w) % 80 == 0 && (i % w) % 80 == 0 && dz != 0))
+                    throw std::runtime_error("invalid comparison offset");
+                for (int a = 0; a < 3; ++a) other[3*i+a] += dz * chart.normals[3*i+a];
+                const double delta = std::abs(double(dz) - offsets[i]);
+                totalDifference += delta;
+                if (delta > maxDifference) {
+                    maxDifference = delta;
+                    peak = i;
+                }
+            }
+            checkFaces(chart, other);
+        }
         review.m7 = displayBytes(stack, false);
         if (ct) {
             checkSupport(chart, *ct, false, "CT");
@@ -434,6 +469,16 @@ vcr::tifxyz::Surface fitSurface(
             {"mean_support_gap", review.gap}, {"rms_neighbor_offset_step", review.rms},
             {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
     if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
+    if (options.pathConsensus)
+        meta.extra["method"] = N == 4 ? "four-corner-path-v1" : "nine-guide-path-v1";
+    if (options.pathConsensus || options.comparePaths)
+        meta.extra["corner_fit"]["fit_method"] = options.pathConsensus ? "path" : "phase";
+    if (options.comparePaths) {
+        auto& fit = meta.extra["corner_fit"];
+        fit["mean_path_disagreement"] = totalDifference / (h * w);
+        fit["max_path_disagreement"] = maxDifference;
+        fit["path_disagreement_cell"] = {peak / w, peak % w};
+    }
     return vcr::tifxyz::Surface(h, w, std::move(xyz), {}, std::move(meta));
 }
 

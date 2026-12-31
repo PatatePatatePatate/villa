@@ -18,4 +18,10 @@ namespace vc::snap {
 // Throws std::invalid_argument on other sizes or invalid prediction scores.
 [[nodiscard]] std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> profiles);
 
+// Optional path correction for an 81 x 81 or 161 x 161 grid. Uses the
+// fitCornerPhase profile layout and base settings for both sizes. All four
+// or nine vertices with row and column divisible by 80 stay at zero.
+// Throws std::invalid_argument on other sizes or invalid prediction scores.
+[[nodiscard]] std::vector<float> fitPathPhase(int rows, int cols, std::span<const float> profiles);
+
 } // namespace vc::snap

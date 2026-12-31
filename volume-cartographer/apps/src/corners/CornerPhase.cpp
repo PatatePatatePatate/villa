@@ -299,8 +299,142 @@ float nearbyRidge(const float* signal, float height)
     return height + std::clamp(static_cast<float>(weighted / (mass + 0.1)), -2.f, 2.f);
 }
 
+// The base fit has finished using the edge profiles. Reuse them for path
+// integration, filtering along depth only, in batches of one grid width.
+// Each square grid has 2*n*(n-1) edges, so all batches are complete.
+void preparePaths(std::vector<Edge>& edges, int n)
+{
+    cv::Mat1f src(2 * n, kDepth), blurred;
+    for (std::size_t first = 0; first < edges.size(); first += n) {
+        for (int i = 0; i < n; ++i) {
+            const auto& edge = edges[first + i];
+            std::copy_n(edge.mass.data(), kDepth, src[2 * i]);
+            std::copy_n(edge.shift.data(), kDepth, src[2 * i + 1]);
+        }
+        blurAxis(src, blurred, kDepth, 1, 2.);
+        for (int i = 0; i < n; ++i) {
+            auto& edge = edges[first + i];
+            for (int d = 0; d < kDepth; ++d) {
+                edge.mass[d] = blurred(2 * i, d);
+                edge.shift[d] = blurred(2 * i + 1, d) / (edge.mass[d] + 0.006f);
+            }
+        }
+    }
+}
+
+struct Path {
+    float height = 0, cost = 0, distance = 0;
+};
+
+struct Arrival {
+    double height, cost;
+};
+
+Arrival advance(const Path& parent, const Edge& edge, int sign)
+{
+    // At |height| <= 42 and |shift| <= 3.4 even the midpoint is strictly
+    // inside [-44,44], so the two interpolating bins are always available.
+    auto sample = [](const auto& samples, double d) {
+        const int j = static_cast<int>(d);
+        return samples[j] + (d - j) * (samples[j + 1] - samples[j]);
+    };
+    const float d = parent.height + kRadius;
+    const double mid = d + 0.5 * sign * sample(edge.shift, d);
+    return {parent.height + sign * sample(edge.shift, mid), parent.cost + (1. - sample(edge.mass, mid))};
+}
+
+// The two predecessors represent fractions t and 1-t of all shortest paths
+// to this vertex. Downweight paths crossing unreliable edges in log space.
+Path mergePaths(Arrival row, Arrival col, int rows, int distance)
+{
+    if (rows == 0) row = col;
+    if (rows == distance) col = row;
+    const float t = float(rows) / distance;
+    const double low = std::min(row.cost, col.cost);
+    const double u = t * std::exp(-0.5 * (row.cost - low));
+    const double v = (1.f - t) * std::exp(-0.5 * (col.cost - low));
+    const double h = (u * row.height + v * col.height) / (u + v);
+    return {static_cast<float>(std::clamp(h, -42., 42.)),
+            static_cast<float>(low - 2. * std::log(u + v)), static_cast<float>(distance)};
+}
+
+template<std::size_t Count>
+float consensus(const std::array<Path, Count>& paths)
+{
+    float best = paths.front().cost;
+    for (const auto& p : paths) best = std::min(best, p.cost);
+    std::array<float, Count> weight;
+    for (std::size_t i = 0; i < Count; ++i)
+        weight[i] = std::exp(-0.1f * (paths[i].cost - best)) / (24.f + paths[i].distance);
+
+    float height = 0;
+    for (int pass = 0; pass <= 3; ++pass) {
+        float total = 0, sum = 0;
+        for (std::size_t i = 0; i < Count; ++i) {
+            float w = weight[i];
+            if (pass) w /= std::sqrt(1.f + square((paths[i].height - height) / 3.f));
+            total += w;
+            sum += w * paths[i].height;
+        }
+        height = sum / total;
+    }
+    return height;
+}
+
 template<int Side>
-std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles, double bend, double ridge)
+void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std::vector<float>& h)
+{
+    preparePaths(edges, n);
+    std::vector<std::array<Path, Side * Side>> paths(n * n);
+    // Visit guide..0, then guide+1..n-1 on each axis. Both Manhattan
+    // predecessors have already been visited, with no sorting or path queue.
+    const int pitch = (n - 1) / (Side - 1);
+    for (int g = 0; g < Side * Side; ++g) {
+        const int y = (g / Side) * pitch, x = (g % Side) * pitch;
+        for (int i = 0; i < n; ++i) {
+            const int r = i <= y ? y - i : i;
+            const int dr = (r > y) - (r < y);
+            for (int j = 0; j < n; ++j) {
+                const int c = j <= x ? x - j : j;
+                const int dc = (c > x) - (c < x);
+                const int distance = std::abs(r - y) + std::abs(c - x);
+                if (distance == 0) continue;
+                const int p = r * n + c;
+                Arrival row{}, col{};
+                if (dr) {
+                    const int q = p - dr * n;
+                    row = advance(paths[q][g], edges[std::min(p, q)], dr);
+                }
+                if (dc) {
+                    const int edge = n * (n - 1) + r * (n - 1) + std::min(c, c - dc);
+                    col = advance(paths[p - dc][g], edges[edge], dc);
+                }
+                paths[p][g] = mergePaths(row, col, std::abs(r - y), distance);
+            }
+        }
+    }
+
+    // Favor phase where it already has strong support. Smooth only the
+    // bounded correction, keeping every guide at zero.
+    std::vector<float> step(n * n);
+    for (int p = 0; p < n * n; ++p) {
+        const float d = h[p] + kRadius;
+        const int j = static_cast<int>(d);
+        const double t = double(d) - j;
+        const float support = static_cast<float>((1. - t) * input(p, j) + t * input(p, j + 1));
+        const float delta = consensus(paths[p]) - h[p];
+        step[p] = (0.7f - 0.4f * support) * delta / std::sqrt(1.f + square(0.1f * delta));
+    }
+    const auto correction = PinnedFit<Side>(n, n, 1.5, 0.25).solve({}, step, {});
+    for (int p = 0; p < n * n; ++p) {
+        if (!std::isfinite(correction[p])) throw std::runtime_error("Non-finite path correction");
+        h[p] = std::clamp(h[p] + correction[p], -42.f, 42.f);
+    }
+}
+
+template<int Side>
+std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles, double bend, double ridge,
+                            bool withPaths = false)
 {
     if (rows < 21 || rows > 181 || cols < 21 || cols > 181 ||
         profiles.size() != static_cast<std::size_t>(rows * cols * kDepth))
@@ -330,6 +464,7 @@ std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles,
             v = std::clamp(v, -42.f, 42.f);
         }
     }
+    if (withPaths) reconcilePaths<Side>(rows, input, edges, h);
     return h;
 }
 
@@ -345,6 +480,14 @@ std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> prof
     if (rows != 161 || cols != 161)
         throw std::invalid_argument("Expected a 161 by 161 grid for nine guides");
     return fitPhase<3>(rows, cols, profiles, 4.5, 0.0005);
+}
+
+std::vector<float> fitPathPhase(int rows, int cols, std::span<const float> profiles)
+{
+    // The path estimator uses the four-corner base settings on both grids.
+    if (rows == 81 && cols == 81) return fitPhase<2>(rows, cols, profiles, 1.5, 0.002, true);
+    if (rows == 161 && cols == 161) return fitPhase<3>(rows, cols, profiles, 1.5, 0.002, true);
+    throw std::invalid_argument("Expected an 81 or 161 square grid for path fitting");
 }
 
 } // namespace vc::snap

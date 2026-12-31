@@ -41,6 +41,8 @@ void saveInspection(const fs::path& folder, const vc::snap::CornerInspection& re
         {"weak_support_cell", fit.at("weak_support_cell")},
         {"flags", fit.at("flags")}, {"offsets", review.offsets}, {"m7_u8", review.m7}};
     if (!review.ct.empty()) result["ct_u8"] = review.ct;
+    if (fit.contains("fit_method")) result["fit_method"] = fit.at("fit_method");
+    if (!review.alternativeOffsets.empty()) result["alternative_offsets"] = review.alternativeOffsets;
     // Publish the review and the exact surface together. Neither is visible
     // under the requested name until both are complete.
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -75,6 +77,10 @@ int main(int argc, char** argv)
             "Top left, top right, bottom left, bottom right. Use IDs or collection/ID pairs")
         ("guide-grid", po::bool_switch(&guideGrid),
             "Use nine IDs in 3 by 3 row order for one 161 by 161 surface instead of four corners")
+        ("path-consensus", po::bool_switch(&options.pathConsensus),
+            "Use the experimental path fit (81 x 81 with four points, 161 x 161 with nine)")
+        ("compare-paths", po::bool_switch(&options.comparePaths),
+            "Include the other fit in --review for visual comparison (same grid restrictions)")
         ("volume-uuid", po::value(&options.volumeUuid)->required(), "Target catalog volume ID")
         ("source-scale", po::value<double>(), "Scale of exported XYZ relative to volume XYZ if missing in JSON")
         ("m7", po::value(&m7)->required(), "Local registered uint8 ZYX M7 store root (level zero)")
@@ -98,6 +104,8 @@ int main(int argc, char** argv)
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
         if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
+        if (options.comparePaths && review.empty())
+            throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
             throw std::invalid_argument("supply a distinct CT directory with --review only");
         fs::path target = review.empty() ? output : review;

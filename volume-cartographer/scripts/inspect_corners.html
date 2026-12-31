@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jhoJfecSLDTx0vqwnbt2a5CgbSwrlkRFhqR2jj3+SW4=' 'sha256-s0lXoG1iMTR6jHFERydulWtlYvPei8U11undFWspzoc='; style-src 'sha256-jgZwqVNl+XmTrUhFB7DQEC8TPGjbBLsj1xqSKh34xWQ='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nmXoKH6xQOQCvCa8n+0RW3wj9yTlgX3eTQb/rO12bbM=' 'sha256-mj1fQSF+Z2W1np9KG1ouJl+Rb+WZbaMQBYLoXSxbwgI='; style-src 'sha256-HJPhFMKdzh8xI9e4mJ/aAZH/w1rNJNRPeOP8hJUC3ZE='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Sheet inspector · Four corners or nine guides</title>
 <style>
 :root {
@@ -156,7 +156,12 @@ summary { font-weight: 600; width: fit-content }
 .toggle input { margin: 0; accent-color: var(--accent); height: 16px; width: 16px }
 .toggle svg { width: 22px; height: 12px }
 .toggle:has(input:not(:checked)) { color: #6a7376 }
-.toggle-group { gap: 18px }
+.toggle-group { gap: 8px 18px; flex-wrap: wrap }
+#comparison-stats { border-top: 1px solid var(--border); padding-top: 9px }
+#comparison-stats dt { font-weight: 560; color: #773866 }
+#largest { grid-column: 1 / -1; color: #773866; border-color: #d3b9cc }
+#largest:hover { background: #faeef7 }
+#comparison-note { color: #70345e }
 .view { display: grid; grid-template-columns: minmax(295px, 29%) minmax(0, 1fr); gap: 16px }
 .rail, .sections { border-radius: 15px; min-width: 0 }
 .rail { background: var(--paper); border: 1px solid var(--border); padding: 18px; align-self: stretch }
@@ -404,7 +409,12 @@ summary { font-weight: 600; width: fit-content }
     <span id="m7-only" class="single-channel" hidden>M7 scores</span>
     <div class="toggle-group row">
       <label class="toggle"><input id="show-fit" type="checkbox" checked>
-        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 9Q11 -1 21 6" fill="none" stroke="#007464" stroke-linecap="round" stroke-width="2.5"/></svg>Fitted curve
+        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 9Q11 -1 21 6" fill="none" stroke="#007464" stroke-linecap="round" stroke-width="2.5"/></svg><span id="fit-name">Fitted curve</span>
+      </label>
+      <label id="alternative-toggle" class="toggle" hidden>
+        <input id="show-alternative" type="checkbox">
+        <svg aria-hidden="true" viewBox="0 0 22 12"><line x1="1" y1="8" x2="21" y2="4" stroke="#942773" stroke-width="2.5" stroke-dasharray="6 3"/></svg>
+        <span id="alternative-name"></span>
       </label>
       <label class="toggle"><input id="show-plane" type="checkbox" checked>
         <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 6H21" stroke="#956115" stroke-width="2" stroke-dasharray="6 3"/></svg>Zero offset
@@ -447,6 +457,7 @@ summary { font-weight: 600; width: fit-content }
           <label>Row<input id="row" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
           <label>Column<input id="col" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
           <button type="button" id="weak" title="Lowest local M7 support on a 7 by 7 sample grid. Verify against CT." hidden>Show weak area</button>
+          <button type="button" id="largest" hidden>Largest difference</button>
         </fieldset>
         <section id="stats">
           <div class="row spread"><h3>At the selected point</h3><span id="pin-label" hidden></span></div>
@@ -454,6 +465,10 @@ summary { font-weight: 600; width: fit-content }
             <div><dt>Offset</dt><dd><output id="offset"></output><span> vx</span></dd></div>
             <div><dt>M7 at fit</dt><dd id="m7-value"></dd></div>
             <div id="ct-stat" hidden><dt>CT at fit</dt><dd id="ct-value"></dd></div>
+          </dl>
+          <dl id="comparison-stats" hidden>
+            <div><dt id="alternative-title"></dt><dd><output id="alternative-offset"></output><span> vx</span></dd></div>
+            <div><dt>Absolute Δ</dt><dd><output id="difference"></output><span> vx</span></dd></div>
           </dl>
         </section>
       </div>
@@ -467,7 +482,8 @@ summary { font-weight: 600; width: fit-content }
       <figure class="section" id="col-section"></figure>
     </div>
   </div>
-  <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. <span id="pin-help"></span></p>
+  <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. <span id="pin-help"></span>
+    <span id="comparison-note" hidden>Δ is the absolute offset difference along the local normal. Display changes leave the saved fit, scores and review flags intact.</span></p>
   <p class="sr" id="live" aria-live="polite" aria-atomic="true"></p>
   <details id="guide">
     <summary>Reading the profiles and handling local data</summary>
@@ -478,6 +494,7 @@ summary { font-weight: 600; width: fit-content }
       <li id="ct-help">CT uses a separate 8-bit display window for each patch. Compare structures within a patch. Brightness can differ across patches.</li>
       <li>At-fit values interpolate the two neighboring depth samples. The overview rescales its offset colors to the largest absolute displacement, rounded up to a whole voxel. Colors describe displacement only.</li>
       <li>Priority ranks patches for review within comparable grids. Use the same scan and sampling setup. Mixed grid sizes or different guide layouts keep input order. Use the up and down arrows on a queue entry to move between readable files.</li>
+      <li id="comparison-help" hidden>The solid line is the saved fit and the pink dashed line is the comparison. M7 and CT at fit sample the saved line. Largest difference selects the first maximum in row order, then column order, before display rounding. The difference map starts at zero and rounds its upper bound up to the nearest whole voxel, with a minimum scale of one voxel. A small difference does not establish accuracy.</li>
       <li id="weak-help" hidden>Show weak area jumps to the lowest mean M7 support among 49 candidate centers. Each mean uses a neighborhood up to 11 × 11 points, before rounding to display values. Check the original CT there.</li>
       <li>This is a visual review aid. It cannot certify a fit or edit your file. Drop a new export to replace this view. Clear or close the page to release the selected data. The viewer does not upload data or use browser storage.</li>
     </ul>
@@ -499,6 +516,11 @@ summary { font-weight: 600; width: fit-content }
         <path stroke="var(--mint)" stroke-width="2.6" fill="none" stroke-linejoin="round"/>
         <circle r="4.3" stroke="#063b32" stroke-width="1.8" fill="var(--mint)"/>
       </g>
+      <g class="alternative" fill="none" stroke-linejoin="round" hidden>
+        <polyline stroke="#270e27" stroke-width="4.7" stroke-dasharray="6 5"/>
+        <polyline stroke="#ff9be0" stroke-width="2.5" stroke-dasharray="6 5"/>
+        <circle r="6.1" stroke="#ff9be0" stroke-width="1.9"/>
+      </g>
     </svg>
     <span class="axis y-axis upright" aria-hidden="true">+44</span>
     <span class="axis y-axis zero" aria-hidden="true">0</span>
@@ -517,7 +539,7 @@ const CORNER_FORMAT = 'vc-corner-review-v1';
 const GUIDE_FORMAT = 'vc-guide-review-v1';
 const GUIDE_AXIS = [0, 80, 160];
 const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags',
-                        'surface_uuid','review_priority','weak_support_cell']);
+                        'surface_uuid','review_priority','weak_support_cell','fit_method','alternative_offsets']);
 
 class ReviewError extends Error {}
 
@@ -536,6 +558,20 @@ function decodeBytes(source, n, channel) {
   return result;
 }
 
+function readOffsets(source, size, fixed, nine, comparison) {
+  const name = comparison ? 'The comparison' : 'The export';
+  requireReview(Array.isArray(source) && source.length === size, name + ' needs one offset per grid point.');
+  const result = new Float64Array(size);
+  for (let i = 0; i < size; ++i) {
+    const v = source[i];
+    requireReview(Number.isFinite(v) && Math.abs(v) <= 42, 'Offsets must be finite numbers from −42 to +42.');
+    result[i] = v;
+  }
+  requireReview(fixed.every(p => result[p] === 0), nine
+    ? 'The offsets at all nine fixed guides must be zero.' : 'The offsets at all four corners must be zero.');
+  return result;
+}
+
 function readReview(raw) {
   requireReview(raw && typeof raw === 'object' && !Array.isArray(raw) &&
     (raw.format === CORNER_FORMAT || raw.format === GUIDE_FORMAT),
@@ -551,29 +587,39 @@ function readReview(raw) {
     'Each grid dimension must be an integer from 21 to 181.');
   requireReview(format !== GUIDE_FORMAT || (rows === 161 && cols === 161),
     'Nine guides require a 161 × 161 grid.');
+  const explicit = Object.hasOwn(raw,'fit_method');
+  const fitMethod = explicit ? raw.fit_method : 'phase';
+  const paired = Object.hasOwn(raw,'alternative_offsets');
+  requireReview(fitMethod === 'phase' || fitMethod === 'path', 'fit_method must be phase or path.');
+  requireReview(!paired || explicit, 'Comparison offsets require an explicit fit_method.');
+  requireReview(format === GUIDE_FORMAT || (!paired && fitMethod === 'phase') || (rows === 81 && cols === 81),
+    'Four corners require an 81 × 81 grid for path or comparison offsets.');
   requireReview(weak === undefined || (Array.isArray(weak) && weak.length === 2 &&
     weak.every((v,i) => Number.isInteger(v) && v >= 0 && v < (i ? cols : rows))),
     'Weak support cell must be a zero-based row and column within this grid.');
   const size = rows * cols;
   requireReview(Array.isArray(flags) && flags.every(x => typeof x === 'string'), 'Flags must be a list of strings.');
-  requireReview(Array.isArray(offsets) && offsets.length === size, 'The export needs one offset per grid point.');
-  const h = new Float64Array(size);
-  let extent = 1;
-  for (let i = 0; i < size; ++i) {
-    const v = offsets[i];
-    requireReview(Number.isFinite(v) && Math.abs(v) <= 42, 'Offsets must be finite numbers from −42 to +42.');
-    h[i] = v;
-    extent = Math.max(extent, Math.abs(v));
-  }
   const corners = [0, cols - 1, size - cols, size - 1];
   // A 161 × 161 legacy grid still has only four constrained vertices.
-  const fixed = format === GUIDE_FORMAT
-    ? GUIDE_AXIS.flatMap(r => GUIDE_AXIS.map(c => r * cols + c)) : corners;
-  requireReview(fixed.every(p => h[p] === 0), format === GUIDE_FORMAT
-    ? 'The offsets at all nine fixed guides must be zero.' : 'The offsets at all four corners must be zero.');
+  const nine = format === GUIDE_FORMAT;
+  const fixed = nine ? GUIDE_AXIS.flatMap(r => GUIDE_AXIS.map(c => r * cols + c)) : corners;
+  const h = readOffsets(offsets,size,fixed,nine,false);
+  const alternative = paired ? readOffsets(raw.alternative_offsets,size,fixed,nine,true) : null;
+  let extent = 1, largest = 0, maxDifference = 0;
+  for (let i = 0; i < size; ++i) {
+    extent = Math.max(extent, Math.abs(h[i]));
+    if (alternative) {
+      const delta = Math.abs(h[i] - alternative[i]);
+      if (delta > maxDifference) {
+        largest = i;
+        maxDifference = delta;
+      }
+    }
+  }
   const m7 = decodeBytes(raw.m7_u8, size * DEPTH, 'M7');
   const ct = Object.hasOwn(raw, 'ct_u8') ? decodeBytes(raw.ct_u8, size * DEPTH, 'CT') : null;
-  return {format, rows, cols, h, flags, corners, fixed, m7, ct, extent:Math.ceil(extent), uuid, priority, weak};
+  return {format, rows, cols, h, flags, corners, fixed, m7, ct, extent:Math.ceil(extent), uuid, priority, weak,
+          explicit, fitMethod, alternative, largest, maxDifference};
 }
 
 // In each row-major profile, slot 0 is −44 and slot 88 is +44.
@@ -615,6 +661,7 @@ const mapSvg = map.querySelector('svg');
 const flagsPerPage = 10;
 const palettes = {
   offset: [[36,86,145], [241,242,235], [181,75,36]],
+  difference: [[27,20,48], [149,48,119], [239,121,82], [255,238,152]],
   m7: [[9,22,30], [218,231,237]],
   ct: [[0,0,0], [255,255,255]]
 };
@@ -670,17 +717,29 @@ function gradient(palette) {
 }
 
 function renderMap() {
-  const {rows, cols, h, extent} = model;
-  const offsets = el('layer').value === 'offset';
-  const palette = palettes[offsets ? 'offset' : channel];
-  raster(mapCanvas, cols, rows, palette, p => offsets
-    ? 0.5 + 0.5 * (h[p] / extent)
-    : atFit(model[channel], h, p) / 255);
-  el('low').textContent = offsets ? signed(-extent,0) : '0';
-  el('high').textContent = offsets ? signed(extent,0) : (channel === 'm7' ? '1' : '255');
+  const {rows, cols, h, extent, alternative, maxDifference} = model;
+  const layer = el('layer').value;
+  const palette = palettes[layer === 'signal' ? channel : layer];
+  let low = '0', high, caption;
+  if (layer === 'difference') {
+    const bound = Math.max(1,Math.ceil(maxDifference));
+    raster(mapCanvas,cols,rows,palette,p => Math.abs(h[p]-alternative[p])/bound);
+    high = String(bound);
+    caption = 'Absolute offset difference · voxels';
+  } else if (layer === 'offset') {
+    raster(mapCanvas,cols,rows,palette,p => 0.5 + 0.5 * (h[p] / extent));
+    low = signed(-extent,0);
+    high = signed(extent,0);
+    caption = 'Signed normal offset · voxels';
+  } else {
+    raster(mapCanvas,cols,rows,palette,p => atFit(model[channel], h, p) / 255);
+    high = channel === 'm7' ? '1' : '255';
+    caption = channel === 'm7' ? 'M7 score at the fitted surface' : 'CT intensity at the fitted surface';
+  }
+  el('low').textContent = low;
+  el('high').textContent = high;
   el('scale').style.background = gradient(palette);
-  el('map-caption').textContent = offsets ? 'Signed normal offset · voxels' :
-    (channel === 'm7' ? 'M7 score at the fitted surface' : 'CT intensity at the fitted surface');
+  el('map-caption').textContent = caption;
   el('map-rows').textContent = rows;
   el('map-cols').textContent = cols;
   map.style.aspectRatio = String(Math.max(0.95, Math.min(1.7, cols/rows)));
@@ -753,6 +812,17 @@ function paintSection(section) {
     line += (i ? 'L' : 'M') + x(i).toFixed(3) + ',' + y(h[index(i)]).toFixed(3);
   for (const path of curve.querySelectorAll('path')) setPath(path,line);
   setPoint(curve.querySelector('circle'), x(varying), y(h[index(varying)]));
+  const other = svg.querySelector('.alternative');
+  const visible = model.alternative && el('show-alternative').checked;
+  other.toggleAttribute('hidden',!visible);
+  if (visible) {
+    const points = [];
+    for (let i = 0; i < count; ++i)
+      points.push(x(i).toFixed(3) + ',' + y(model.alternative[index(i)]).toFixed(3));
+    const trace = points.join(' ');
+    for (const line of other.querySelectorAll('polyline')) line.setAttribute('points',trace);
+    setPoint(other.querySelector('circle'), x(varying), y(model.alternative[index(varying)]));
+  }
 }
 
 function repaint() {
@@ -764,6 +834,10 @@ function repaint() {
 
 function schedulePaint() {
   if (model && !frame) frame = requestAnimationFrame(repaint);
+}
+
+function differenceLabel(value) {
+  return value > 0 && value < 0.005 ? '<0.01' : value.toFixed(2);
 }
 
 function selectPoint(r, c) {
@@ -781,9 +855,18 @@ function selectPoint(r, c) {
   el('offset').textContent = offset;
   el('m7-value').textContent = m7;
   el('ct-value').textContent = ct;
+  let compare = '';
+  if (model.alternative) {
+    const alternate = signed(model.alternative[p]);
+    const delta = differenceLabel(Math.abs(model.h[p]-model.alternative[p]));
+    el('alternative-offset').textContent = alternate;
+    el('difference').textContent = delta;
+    compare = ' Saved '+methodLabel(model.fitMethod)+'. Comparison '+otherLabel(model.fitMethod)+
+      ' offset '+alternate+' voxels. Absolute difference '+delta+' voxels.';
+  }
   el('live').textContent = 'Row '+(row+1)+', column '+(col+1)+', offset '+offset+
     ' voxels. M7 score '+m7+(model.ct ? ', CT intensity '+ct : '')+'.'+
-    (fixed ? ' '+el('pin-label').textContent+'.' : '');
+    (fixed ? ' '+el('pin-label').textContent+'.' : '')+compare;
   schedulePaint();
 }
 
@@ -834,6 +917,7 @@ function disposeData() {
     model.m7.fill(0);
     if (model.ct) model.ct.fill(0);
     model.h.fill(0);
+    if (model.alternative) model.alternative.fill(0);
     model.flags.length = 0;
   }
   model = null;
@@ -852,6 +936,8 @@ function disposeData() {
   for (const canvas of el('workspace').querySelectorAll('canvas')) canvas.width = canvas.height = 1;
   for (const svg of [mapSvg, ...slices.map(s => s.svg)]) {
     for (const path of svg.querySelectorAll('path')) path.removeAttribute('d');
+    for (const line of svg.querySelectorAll('polyline')) line.removeAttribute('points');
+    svg.querySelector('.alternative')?.setAttribute('hidden','');
     for (const point of svg.querySelectorAll('circle')) {
       point.removeAttribute('cx');
       point.removeAttribute('cy');
@@ -859,7 +945,8 @@ function disposeData() {
   }
   pins.replaceChildren();
   for (const key of ['source-tag','layout','pin-label','pin-help','dimensions','identity','map-rows','map-cols','live','offset','m7-value',
-                     'ct-value','flag-count','flag-page','flag-heading','low','high','map-caption'])
+                     'ct-value','flag-count','flag-page','flag-heading','low','high','map-caption',
+                     'alternative-name','alternative-title','alternative-offset','difference'])
     el(key).textContent = '';
   el('flag-list').replaceChildren();
   for (const field of [el('row'),el('col')]) {
@@ -869,10 +956,34 @@ function disposeData() {
   el('chooser').value = '';
   el('pin-label').hidden = true;
   el('weak').hidden = el('weak-help').hidden = true;
+  el('difference-layer')?.remove();
+  el('fit-name').textContent = 'Fitted curve';
+  el('show-alternative').checked = false;
+  el('largest').removeAttribute('title');
+  for (const id of ['largest','alternative-toggle','comparison-stats','comparison-note','comparison-help'])
+    el(id).hidden = true;
 }
 
 function layoutLabel(format) {
   return format === GUIDE_FORMAT ? 'Nine guides' : 'Four corners';
+}
+
+const methodLabel = key => key === 'path' ? 'Path' : 'Phase';
+const otherLabel = key => key === 'phase' ? 'Path' : 'Phase';
+
+function showComparison() {
+  if (model.explicit) el('fit-name').textContent = 'Saved · '+methodLabel(model.fitMethod);
+  if (!model.alternative) return;
+  const name = otherLabel(model.fitMethod);
+  el('alternative-name').textContent = 'Compare · '+name;
+  el('alternative-title').textContent = name+' offset';
+  el('show-alternative').checked = true;
+  el('largest').title = 'Jump to the first largest difference · '+differenceLabel(model.maxDifference)+' voxels';
+  const option = new Option('Absolute Δ','difference');
+  option.id = 'difference-layer';
+  el('layer').add(option);
+  for (const id of ['largest','alternative-toggle','comparison-stats','comparison-note','comparison-help'])
+    el(id).hidden = false;
 }
 
 function openReview(next, isExample, focus=false) {
@@ -901,6 +1012,7 @@ function openReview(next, isExample, focus=false) {
   if (example) example.hidden = isExample;
   el('row').max = rows;
   el('col').max = cols;
+  showComparison();
   el('show-fit').checked = true;
   el('show-plane').checked = true;
   el('layer').value = 'offset';
@@ -956,7 +1068,20 @@ function problem(error) {
   el('notice').hidden = false;
 }
 
-async function readFile(file) {
+// A queue retains compact identities for both saved and comparison curves.
+async function offsetIdentity(review) {
+  requireReview(globalThis.crypto?.subtle,
+    'This browser cannot verify method offsets in a queue. Open the file individually.');
+  const fields = review.alternative ? [review.h, review.alternative] : [review.h];
+  const hashes = [];
+  for (const values of fields) {
+    const bytes = await crypto.subtle.digest('SHA-256',values);
+    hashes.push(Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2,'0')).join(''));
+  }
+  return hashes;
+}
+
+async function readFile(file, queued=false) {
   requireReview(/\.json$/i.test(file.name), 'Choose a file ending in .json.');
   requireReview(file.size <= FILE_LIMIT, 'Choose a review file no larger than 32 MiB.');
   requireReview(file.size > 0, 'This file is empty.');
@@ -969,7 +1094,12 @@ async function readFile(file) {
       active.readAsText(file);
     });
     requireReview(reader === active, 'Read cancelled.');
-    return readReview(JSON.parse(active.result));
+    const review = readReview(JSON.parse(active.result));
+    if (queued && review.explicit) {
+      review.hashes = await offsetIdentity(review);
+      requireReview(reader === active, 'Read cancelled.');
+    }
+    return review;
   } finally {
     if (reader === active) reader = null;
   }
@@ -987,15 +1117,21 @@ function scoreLabel({priority}, compact=false) {
 }
 
 // Keep file handles and metadata only. The compact flag label is not an identity check.
-function summary({format, rows, cols, uuid, priority, flags, weak, ct}) {
+function summary({format, rows, cols, uuid, priority, flags, weak, ct, explicit, fitMethod, alternative, hashes}) {
   const first = flags.slice(0,3).map(flag => shortText(flag,64) || '(Blank flag)');
   const label = flags.length+' flag'+(flags.length === 1 ? '' : 's');
-  return {format, grid:rows+'×'+cols, uuid, priority, flags:[label,...first].join(' · '),
-          metadata:JSON.stringify([weak, Boolean(ct), flags])};
+  const metadata = [weak, Boolean(ct), flags];
+  const entry = {format, grid:rows+'×'+cols, uuid, priority, flags:[label,...first].join(' · ')};
+  if (explicit) {
+    metadata.push(fitMethod, Boolean(alternative), hashes);
+    entry.method = 'Saved '+methodLabel(fitMethod)+(alternative ? ' · Compare '+otherLabel(fitMethod) : '');
+  }
+  entry.metadata = JSON.stringify(metadata);
+  return entry;
 }
 
 async function readEntry(item) {
-  const next = await readFile(item.file);
+  const next = await readFile(item.file,true);
   requireReview(Object.entries(summary(next)).every(([key,value]) => item[key] === value),
     'Review metadata changed. Reopen the files.');
   return next;
@@ -1033,7 +1169,8 @@ function showQueue() {
     button.type = 'button';
     const name = 'File '+(item.index+1)+' · '+shortText(item.file.name,64);
     const labels = item.error ? [name, 'Invalid · '+item.error] :
-      [name+' · '+item.grid+' · '+layoutLabel(item.format), uuidLabel(item), scoreLabel(item,true), item.flags];
+      [name+' · '+item.grid+' · '+layoutLabel(item.format)+(item.method ? ' · '+item.method : ''),
+       uuidLabel(item), scoreLabel(item,true), item.flags];
     for (const text of labels) {
       const field = document.createElement('bdi');
       field.textContent = text;
@@ -1106,7 +1243,7 @@ async function openFiles(files) {
   for (const [index,file] of selected.entries()) {
     el('progress').textContent = 'Checking file '+(index+1)+' of '+selected.length+'…';
     try {
-      entries.push({file,index,...summary(await readFile(file))});
+      entries.push({file,index,...summary(await readFile(file,true))});
     } catch (error) {
       entries.push({file,index,error:reason(error)});
     }
@@ -1161,6 +1298,9 @@ el('cancel').addEventListener('click', cancelRead);
 window.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !el('busy').hidden) cancelRead();
 });
+el('largest').addEventListener('click', () => {
+  if (model?.alternative) selectPoint(Math.floor(model.largest / model.cols), model.largest % model.cols);
+});
 el('weak').addEventListener('click', () => {
   if (model?.weak) selectPoint(...model.weak);
 });
@@ -1206,7 +1346,7 @@ el('flag-next').addEventListener('click', () => showFlags(flagPage+1));
 el('m7').addEventListener('click', () => setChannel('m7'));
 el('ct').addEventListener('click', () => setChannel('ct'));
 el('layer').addEventListener('change', () => { if (model) renderMap(); });
-for (const id of ['show-fit','show-plane']) el(id).addEventListener('change', schedulePaint);
+for (const id of ['show-fit','show-plane','show-alternative']) el(id).addEventListener('change', schedulePaint);
 
 for (const key of ['row','col']) {
   const input = el(key);

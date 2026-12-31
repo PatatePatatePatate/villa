@@ -22,6 +22,8 @@ struct CornerOptions {
     std::optional<int> rows;
     std::optional<int> cols;
     bool allowSparse = false;
+    bool pathConsensus = false; // Save the path-corrected field instead of phase.
+    bool comparePaths = false;  // Also inspect the other estimator on the same samples.
 };
 
 struct CornerVolume {
@@ -40,6 +42,7 @@ struct CornerInspection {
     std::vector<float> offsets;
     std::vector<std::uint8_t> m7;
     std::vector<std::uint8_t> ct;
+    std::vector<float> alternativeOffsets; // Optional overlay only, never a second output.
 };
 
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromCorners(
