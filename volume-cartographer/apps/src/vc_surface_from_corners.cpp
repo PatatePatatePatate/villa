@@ -33,8 +33,7 @@ void requireOutside(const fs::path& input, const fs::path& dest)
         throw std::invalid_argument("keep the output outside each input array");
 }
 
-void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
-                    vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
+nlohmann::json profilePacket(vc::snap::CornerInspection& review, const vcr::tifxyz::Surface& surface)
 {
     // Keep absolute coordinates and point IDs in tifxyz only. The profile
     // samples still contain private scan material.
@@ -49,6 +48,13 @@ void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
     if (!review.editing.is_null()) result["editing"] = std::move(review.editing);
     if (fit.contains("fit_method")) result["fit_method"] = fit.at("fit_method");
     if (!review.alternativeOffsets.empty()) result["alternative_offsets"] = review.alternativeOffsets;
+    return result;
+}
+
+void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
+                    vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
+{
+    const bool patch = review.sections.is_object() && review.sections.value("format", "") == "wide-ct-v1";
     // Publish the review and the exact surface together. Neither is visible
     // under the requested name until both are complete.
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -57,14 +63,19 @@ void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
     try {
         vcr::tifxyz::write(stage / "proposal.tifxyz", surface, settings);
         // The writer assigns the UUID when materializing a new surface.
-        result["surface_uuid"] = surface.metadata().uuid;
-        vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
+        if (!patch) {
+            auto result = profilePacket(review, surface);
+            result["surface_uuid"] = surface.metadata().uuid;
+            vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
+        }
         if (!review.sections.is_null()) {
             review.sections["surface_uuid"] = surface.metadata().uuid;
+            if (patch) review.sections["id"] = "Guide patch " + surface.metadata().uuid;
             const auto bytes = review.sections.dump();
             if (bytes.size() > 48 * 1024 * 1024)
                 throw std::runtime_error("the CT review is too large for the section viewer");
-            vcr::zarr::atomicWrite(stage / "sections.json", bytes, vcr::zarr::Durability::Fsync);
+            vcr::zarr::atomicWrite(stage / (patch ? "ct.json" : "sections.json"), bytes,
+                                   vcr::zarr::Durability::Fsync);
         }
         vcr::files::publishPath(stage, folder, false);
     } catch (...) {
@@ -79,7 +90,7 @@ int main(int argc, char** argv)
 {
     std::string input, m7, ct, output, review;
     std::vector<std::string> selected;
-    std::vector<int> guideShape;
+    std::vector<int> guideShape, sectionsAt;
     vc::snap::CornerOptions options;
     bool dryRun = false, guideGrid = false;
     int cacheMiB;
@@ -107,9 +118,11 @@ int main(int argc, char** argv)
             "Shared decoded M7 and CT chunk budget in MiB (0 disables reuse)")
         ("allow-sparse", po::bool_switch(&options.allowSparse), "Treat absent M7 chunks as intentional Zarr fill")
         ("output,o", po::value(&output), "New tifxyz directory outside the M7 array")
-        ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json")
+        ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json (ct.json with --guide-shape)")
         ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
         ("sections", po::bool_switch(&options.sections), "Add registered CT slices and flattened images to --review")
+        ("section-at", po::value(&sectionsAt)->multitoken()->composing(),
+            "Choose an interior ROW COL for --guide-shape --sections (zero-based, repeat up to 12 times)")
         ("editable", po::bool_switch(&options.editable), "Enable four-corner CT editing on an 81 x 81 phase review")
         ("assisted", po::bool_switch(&options.assisted), "Enable noisy depth estimates and suggestions with --editable")
         ("corrections", po::value<std::string>(), "Apply a complete inspector JSON edit list with --editable")
@@ -124,6 +137,8 @@ int main(int argc, char** argv)
             // dimensions together so an incomplete flag cannot be hidden.
             if (opt.string_key == "guide-shape" && opt.value.size() != 2)
                 throw std::invalid_argument("specify --guide-shape ROWS COLS together");
+            if (opt.string_key == "section-at" && opt.value.size() != 2)
+                throw std::invalid_argument("specify --section-at ROW COL for each section");
         }
         po::store(command, args);
         if (args.count("help")) {
@@ -141,8 +156,10 @@ int main(int argc, char** argv)
                 throw std::invalid_argument("--guide-shape expects ROWS COLS with each count in [2,9]");
             if (selected.size() != std::size_t(guideShape[0] * guideShape[1]))
                 throw std::invalid_argument("supply one ordered ID per guide in row order");
-            if (!review.empty() || options.pathConsensus || options.comparePaths || options.editable)
-                throw std::invalid_argument("--guide-shape supports a phase fit with --output or --dry-run");
+            if (options.pathConsensus || options.comparePaths || options.editable)
+                throw std::invalid_argument("--guide-shape requires a phase fit without edits");
+            if (!review.empty() && !options.sections)
+                throw std::invalid_argument("--guide-shape reviews require --ct and --sections");
         } else if (!guideGrid && selected.size() != 4) {
             throw std::invalid_argument("specify four ordered --ids");
         }
@@ -151,6 +168,13 @@ int main(int argc, char** argv)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
         if (options.sections && (review.empty() || !args.count("ct")))
             throw std::invalid_argument("--sections requires --review and --ct");
+        if (args.count("section-at")) {
+            if (guideShape.empty() || !options.sections || sectionsAt.empty() ||
+                sectionsAt.size() % 2 != 0 || sectionsAt.size() > 24)
+                throw std::invalid_argument("use one to twelve --section-at pairs with --guide-shape and --sections");
+            for (std::size_t i = 0; i < sectionsAt.size(); i += 2)
+                options.sectionAt.push_back({sectionsAt[i], sectionsAt[i + 1]});
+        }
         if (options.comparePaths && review.empty())
             throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
@@ -205,8 +229,10 @@ int main(int argc, char** argv)
         auto surface = [&] {
             if (!guideShape.empty()) {
                 const auto guides = vc::snap::loadPatchPoints(input, selected, options.volumeUuid, scale);
-                return fit(guides, [&](const auto& points, const auto& array, const auto& opts, auto*, auto*) {
-                    return vc::snap::surfaceFromGuidePatch(points, guideShape[0], guideShape[1], array, opts);
+                return fit(guides, [&](const auto& points, const auto& array, const auto& opts,
+                                        auto* inspection, auto* scan) {
+                    return vc::snap::surfaceFromGuidePatch(points, guideShape[0], guideShape[1],
+                                                           array, opts, inspection, scan);
                 });
             }
             if (guideGrid) {

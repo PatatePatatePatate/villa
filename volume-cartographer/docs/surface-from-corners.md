@@ -206,7 +206,7 @@ unless specifying these exact output dimensions. Use `--dry-run` in place
 of `--output` for checks without a write. Open the saved candidate in
 VC3D and inspect the whole region against CT before accepting any area.
 The larger grid uses its own fit even with four or nine IDs. It cannot
-be combined with `--guide-grid`, `--review`, `--editable`,
+be combined with `--guide-grid`, `--editable`,
 `--path-consensus` or `--compare-paths`.
 
 A tensor product of natural splines supplies the initial XYZ and normals.
@@ -222,6 +222,58 @@ A large fit can take a minute or more on a CPU. Peak memory depends on
 the chunk layout. A 9 × 9 example used about 550 MiB with a 64 MiB
 chunk cache on an Apple M2. Reducing `--cache-mib` only affects decoded
 chunk reuse. The profile samples and solver have separate working memory.
+
+### Inspect a rectangular guide patch against CT
+
+Replace `--output` with `--review`, `--ct` and `--sections` to write the
+exact fitted surface beside a compact visual review. For example, choose
+two interior locations on the 161 × 241 grid above.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --points points.json --guide-shape 3 4 \
+  --ids 41 13 77 19 5 24 36 83 18 32 91 17 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr \
+  --ct /path/to/registered-ct.zarr --review patch-review --sections \
+  --section-at 80 120 --section-at 110 175
+```
+
+Open [inspect_guide_patch.html](../scripts/inspect_guide_patch.html)
+locally and choose `patch-review/ct.json`. The ID in the viewer includes
+the UUID of the saved `patch-review/proposal.tifxyz`. Both files contain
+private scan material. This mode skips the large normal-profile dump.
+Keep both volumes unchanged and supply a complete CT. The CT must be a
+distinct, registered scalar uint8 or uint16 volume with the same shape,
+axis order and native voxel spacing as the M7 volume. A missing CT chunk
+in the sampled footprint stops the review, even with `--allow-sparse`.
+
+* Omit all `--section-at` flags for automatic coverage of the center,
+  four quadrants, weak support, the largest interior displacement and
+  the steepest depth step touching the interior. Coincident locations
+  share a section. A flat offset field needs fewer locations.
+* To inspect specific locations use one to twelve `--section-at ROW COL`
+  pairs in the desired order. The viewer displays **zero-based** grid
+  coordinates. Exclude the outermost row and column on every side. The
+  flags replace the automatic list. Keep the same inputs and choose a
+  fresh review folder when requesting more locations.
+* Pick a numbered square on the flattened CT image. The right panel
+  shows a 321 × 321 native XY section through the nearest integer Z at
+  the selected vertex. Hatching marks the area beyond the volume. Toggle
+  the cyan contour to compare it with the original CT. Zoom and pan to
+  look for interrupted fibers or jumps to a neighboring sheet.
+* Select a contour to locate its triangle on the flattened view. The
+  probe marks the triangle centroid. Selecting a different location on
+  the flattened image shows the nearest **saved** section. Check the
+  indicated grid distance before drawing conclusions. Follow the layer
+  through adjacent slices in VC3D as well.
+
+The flattened view samples CT on the bilinear surface at half-grid
+intervals. The contour intersects the triangulated saved mesh. Inside a
+warped cell these geometries can differ. The same display window applies
+to the flattened view and each section in a packet. Two packets from a
+16-bit scan can have different display windows. The XYZ readout uses a
+translated frame local to the packet.
 
 ## Review the proposal
 

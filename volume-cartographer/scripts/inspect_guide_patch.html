@@ -1,0 +1,1094 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-h91eKuBU3jUphjlgI4s725KvUxDIqh9hk5v1xc4Xw+g='; style-src 'sha256-cuZdPGCDMC4/5IhmcTvzjVhkc1QKmznDrYG+qUjMYiQ='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<title>Guide patch inspector · Local CT</title>
+<style>
+:root {
+  color-scheme:dark; --bg:#111718; --paper:#192122; --glass:#202b2d;
+  --edge:#344144; --white:#eff5f5; --muted:#a9babc; --key:#82e0c8;
+  --a:#4fe6dc; --b:#ff985e; --both:#ffe583; --mono:"SFMono-Regular",Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--white); background:var(--bg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums }
+[hidden],.single .compare,body:not(.single) .solo {display:none!important}
+h1,h2,h3,p {margin:0}
+h1 {font-size:23px;line-height:1.15;letter-spacing:-.04em}
+h2 {font-size:16px;letter-spacing:-.018em;font-weight:630}
+h3 {font-size:14px;color:var(--key);margin:18px 0 6px}
+button,input,select {font:inherit;color:inherit;min-width:0}
+button,select,input[type=number] {
+  border-radius:7px; background:var(--glass); border:1px solid #405155; font-size:13px;
+  min-height:34px; padding:6px 11px; line-height:1.25;
+}
+button,select,input[type=checkbox],input[type=range],label.check {cursor:pointer}
+button {font-weight:550;white-space:nowrap}
+button:enabled:hover,select:hover {background:#2b3a3b;border-color:#789292}
+button:disabled {opacity:.42;cursor:default}
+button.accent {background:var(--key);color:#082925;border-color:transparent;font-weight:660}
+button.accent:enabled:hover {background:#a1e9d8}
+button[aria-pressed=true] {background:#304b48;color:#b5f3e5;border-color:#598880}
+button:active {transform:translateY(.5px)}
+:focus-visible {outline:2px solid #a2eddd;outline-offset:3px}
+main {max-width:1640px;padding:17px clamp(14px,2.1vw,36px) 25px;margin:auto}
+header,.brand,.header-tools,.group,nav,.heading,.toolbar,.controls,.numbers,.gallery-head,.probe-row,.tone,.position,footer,.method,.check,#both,#split {
+  display:flex;align-items:center;gap:10px;
+}
+header,footer,.probe-row,.position {justify-content:space-between}
+header {padding-bottom:15px;border-bottom:1px solid var(--edge);flex-wrap:wrap}
+.brand {gap:13px}
+.brand svg {color:var(--key)}
+.kicker,.privacy,.tag {font-size:10px;letter-spacing:.145em;font-weight:700;text-transform:uppercase;white-space:nowrap}
+.kicker {color:var(--key);margin-bottom:3px}
+.header-tools {flex-wrap:wrap;gap:8px}
+.privacy {color:var(--muted);margin-left:auto;margin-right:8px}
+nav {padding:12px 0;border-bottom:1px solid var(--edge);gap:12px;flex-wrap:wrap}
+nav .kicker {margin-bottom:0}
+.tag {padding:4px 8px;letter-spacing:.07em;color:#ffcf91;background:#382d20;border:1px solid #695032;border-radius:4px}
+#state {margin-left:auto}
+#type {font-size:12px;font-weight:650;color:var(--key)}
+#type.synthetic {color:#ebc0ff}
+#window,#count,.meta,.small,footer,#gesture {font-size:12px;color:var(--muted)}
+.group {gap:0;min-width:0}
+.group>* {border-radius:0}
+.group>*+* {margin-left:-1px}
+.group>*:first-child {border-radius:7px 0 0 7px}
+.group>*:last-child {border-radius:0 7px 7px 0}
+.group button {min-width:34px;padding-inline:9px}
+.group button:focus-visible,.group select:focus-visible {position:relative;z-index:2}
+#prev,#next,#earlier,#later {font:23px/1 system-ui;padding:3px 9px 5px}
+#scan {width:clamp(170px,25vw,370px);text-overflow:ellipsis}
+#status:not(:empty),#error {padding:11px 14px;border:1px solid #375752;background:#172e2c;color:#b4efd9;margin:12px 0 0;border-radius:8px}
+#error {border-color:#834636;background:#351f1d;color:#ffc6b0;overflow-wrap:anywhere}
+#landing {max-width:720px;margin:clamp(46px,12vh,155px) auto;padding:35px 22px 45px;text-align:center;background:var(--paper);border:1.5px dashed #486765;border-radius:18px}
+#landing h2 {font-size:clamp(22px,3vw,30px);letter-spacing:-.035em;margin-top:12px}
+#landing p {max-width:470px;color:var(--muted);margin:12px auto 0}
+#landing button {font-size:15px;min-height:44px;margin:24px auto 5px;padding-inline:23px}
+#landing code {font:13px var(--mono);color:#d8e6e5}
+#drop {position:fixed;inset:10px;z-index:10;display:grid;place-items:center;pointer-events:none;background:#142725ed;border:2px dashed var(--key);font-size:23px}
+.toolbar,.gallery-head {flex-wrap:wrap;gap:9px 14px}
+.toolbar {padding:13px 0}
+.toolbar .meta {margin-right:auto}
+.heading {gap:9px;min-width:0}
+.step {font:600 11px var(--mono);color:var(--key);background:#203d39;padding:5px;border-radius:5px}
+.tone {gap:6px}
+.tone label,.check,#both {font-size:13px}
+.tone select {padding-inline:7px}
+.check {gap:6px;min-height:30px}
+input[type=checkbox] {margin:0;accent-color:var(--key);width:15px;height:15px}
+.views {display:grid;grid-template-columns:minmax(0,2.28fr) minmax(325px,1fr);column-gap:14px;align-items:start}
+#gesture,#strip {grid-column:1/-1}
+#faces,aside,#strip {background:var(--paper);border:1px solid var(--edge);border-radius:12px;min-width:0;padding:13px}
+#faces {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+.method {min-width:0;gap:8px}
+.token {font:700 14px var(--mono);color:var(--ink);display:grid;place-items:center;width:25px;height:25px;flex-shrink:0;background:#0d1718;border:1px solid currentColor;border-radius:6px}
+.a {--ink:var(--a)}
+.b {--ink:var(--b)}
+.method select {width:100%;text-overflow:ellipsis;font-weight:590;font-size:14px;padding:5px 8px}
+.method output {font:12px var(--mono);white-space:nowrap;color:var(--ink)}
+.image {background:#090c0c;display:block;width:100%;aspect-ratio:1;min-width:0;border-radius:3px;cursor:crosshair;touch-action:pan-y;user-select:none;outline-offset:3px}
+.image.zoomed {touch-action:none;cursor:grab}
+.image.grabbing {cursor:grabbing}
+#surface-a,#surface-b {aspect-ratio:var(--ratio,1);margin:auto}
+#method-name {font-size:14px;font-weight:600;overflow-wrap:anywhere;flex:1}
+.single #faces {grid-template-columns:minmax(0,1fr)}
+.single .method {display:flex;min-height:34px}
+.single .location {grid-template-columns:minmax(0,1fr) auto}
+#faces.wipe #surface-a,.single #surface-a {
+  grid-column:1/-1;width:min(100%,calc(max(420px,65vh) * var(--ratio,1)));
+}
+@media(min-width:931px){
+  .single .views {grid-template-columns:minmax(0,1.3fr) minmax(335px,1fr)}
+  .single .views.landscape {grid-template-columns:minmax(0,2fr) minmax(335px,1fr)}
+  .views.alongside {grid-template-rows:auto auto 1fr}
+  .views.alongside #native {grid-column:2;grid-row:1/4}
+  .views.alongside #gesture,.views.alongside #strip {grid-column:1}
+}
+#split {grid-column:1/-1;font:600 13px var(--mono)}
+#split span {color:var(--ink)}
+#divider {width:100%;accent-color:var(--key)}
+.probe-row {grid-column:1/-1;flex-wrap:wrap;gap:6px 10px}
+.numbers {gap:8px}
+.numbers label {display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+.numbers input {font:13px var(--mono);color:var(--white);width:63px;background:#111a1c;padding-inline:5px}
+#probe-summary {font:12px/1.4 var(--mono);color:#c6d4d4;overflow-wrap:anywhere}
+aside .heading {min-height:34px;margin-bottom:10px}
+#plane {font:600 13px var(--mono);color:#d9e3e1;margin-left:auto}
+.controls {gap:13px;flex-wrap:wrap;margin-top:9px}
+.controls .group {margin-left:auto}
+#both {--ink:var(--both);gap:5px;font-weight:500}
+.controls input {accent-color:var(--ink)}
+.controls label {font-weight:650}
+.controls i {width:13px;height:3px;background:var(--ink);border-radius:1px}
+.position {font:12px/1.5 var(--mono);color:#d0dddd;margin:9px 0 0;gap:5px;flex-wrap:wrap}
+#coverage {color:#f0c98e}
+#match {border-top:1px solid var(--edge);padding-top:8px;margin-top:8px;font-size:13px;color:#c3d6d5}
+#z-gap {margin-top:4px;overflow-wrap:anywhere}
+#coordinates {margin-top:8px;font-size:12px}
+#coordinates summary {cursor:pointer;color:var(--key);font-weight:550;min-height:26px}
+.location {display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;margin:6px 0}
+.location output {font:12px/1.5 var(--mono);overflow-wrap:anywhere}
+.location button {font-size:12px;padding-inline:8px}
+.location button:disabled {background:none;border-color:transparent;opacity:1;color:var(--muted)}
+#gesture {margin:10px 1px}
+#strip {padding:11px 14px 14px}
+#site-name {font-size:13px;color:#cddddd;overflow-wrap:anywhere}
+#return {margin-left:auto;color:var(--key)}
+#position {font:12px var(--mono);padding:8px 10px;border-block:1px solid #405155;white-space:nowrap;line-height:16px}
+#gallery {display:flex;gap:9px;overflow-x:auto;padding:5px 3px 7px;margin:6px -2px -5px;scrollbar-color:#46635f transparent;scroll-snap-type:x proximity}
+#gallery button {flex:1 0 76px;max-width:138px;min-width:76px;padding:3px;border:2px solid transparent;position:relative;background:#0f1516;scroll-snap-align:start}
+#gallery button[aria-current] {border-color:var(--key);background:#26433f}
+#gallery canvas {display:block;width:100%;aspect-ratio:1.45;object-fit:cover;border-radius:3px}
+#gallery span {display:block;font:600 11px var(--mono);position:absolute;top:6px;left:6px;min-width:20px;padding:3px;color:white;background:#071113cf;border-radius:3px}
+#gallery [aria-current] span {color:#0b211f;background:var(--key)}
+footer {margin:14px 0 0;flex-wrap:wrap;gap:6px}
+dialog {width:min(92vw,570px);padding:23px;border:1px solid #4b6061;border-radius:14px;background:#1a2426;color:var(--white)}
+dialog::backdrop {background:#0009}
+dialog .heading {justify-content:space-between}
+dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
+@media (max-width:1110px) {
+  .views {column-gap:10px;grid-template-columns:minmax(0,2fr) minmax(275px,.89fr)}
+  #faces,aside {padding:10px}
+  .controls {gap:6px}
+  #faces {gap:9px}
+  .method {gap:6px}
+  .toolbar {gap:7px 10px}
+  .toolbar .meta {display:none}
+  .single .toolbar .meta {display:block;font-size:11px}
+  .method select {font-size:13px}
+}
+@media (max-width:930px) {
+  .views {grid-template-columns:minmax(0,1fr)}
+  aside {margin-top:10px;display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,.87fr);column-gap:18px;align-content:start;align-items:start}
+  aside .heading {grid-column:1/-1}
+  #xy {grid-row:2/8}
+  #coordinates {grid-column:2}
+  aside .controls {margin-top:0}
+  .controls .group {margin-left:0}
+  #state {margin-left:0}
+  #window {font-size:11px}
+  .toolbar .heading {margin-right:auto}
+  .toolbar {padding-block:10px}
+  main {padding-inline:14px}
+  .privacy {font-size:9px;letter-spacing:.1em;margin-right:0}
+}
+@media (max-width:650px) {
+  header {gap:11px;padding-bottom:11px}
+  .brand {gap:9px}
+  .brand svg {width:33px;height:33px}
+  h1 {font-size:20px}
+  main {padding:13px 10px}
+  .header-tools {gap:6px;flex-basis:100%}
+  nav {gap:7px;padding-block:9px}
+  nav .kicker {display:none}
+  #scan {width:min(50vw,250px)}
+  .toolbar .heading {flex-basis:100%}
+  .single .toolbar .heading {flex-basis:auto;margin-right:0}
+  .single .toolbar .meta {margin-right:0}
+  button,select,.tone label,.check,#both {font-size:12px}
+  #faces {padding:9px;gap:8px}
+  .method {display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px}
+  .method .token {height:22px;width:22px}
+  .method select {padding-inline:4px;font-size:12px}
+  .method output {grid-column:2;font-size:11px}
+  #faces.wipe #surface-a,.single #surface-a {width:min(100%,calc(max(360px,72vh) * var(--ratio,1)))}
+  #method-name {font-size:13px}
+  .numbers input {font-size:16px;width:58px}
+  .numbers {gap:6px;flex-wrap:wrap}
+  #probe-summary {font-size:11px}
+  aside {display:block}
+  #xy {max-width:450px;margin:auto}
+  #coordinates {grid-column:auto}
+  aside .controls {margin-top:9px;gap:10px}
+  .controls .group {margin-left:auto}
+  .gallery-head {gap:8px}
+  #site-name {order:4;flex-basis:100%}
+  #strip {padding:10px}
+  #return {margin-left:0;order:5}
+  .gallery-head .group {margin-left:auto}
+  #gallery button {flex-basis:80px}
+}
+@media(pointer:coarse) {
+  button,select,input[type=number],.check {min-height:42px}
+  #position {padding-block:12px}
+}
+</style>
+</head>
+<body class="single">
+<main>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 42 42" width="40" height="40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M3 25 21 35 39 25M3 30 21 40 39 30" opacity=".55"/>
+      <path d="M3 15 21 5 39 15 21 25Z" fill="#204843"/><path d="M3 20 21 30 39 20"/>
+      <path d="M10 19 Q14 13 22 15 T32 11" stroke="#fdc779"/><circle cx="21" cy="15" r="2" fill="#fdc779" stroke="none"/>
+    </svg>
+    <div><p class="kicker">CT inspection</p><h1>Guide patch</h1></div>
+  </div>
+  <span class="privacy">Private · Offline</span>
+  <div class="header-tools">
+    <button id="help" aria-haspopup="dialog">Reading guide</button>
+    <button id="clear" hidden>Clear</button>
+    <button class="open accent">Open scans</button>
+    <input id="files" type="file" accept=".json,application/json" multiple hidden>
+  </div>
+</header>
+<nav id="collection" aria-label="Loaded scan files" hidden>
+  <span class="kicker">Scan</span>
+  <div class="group">
+    <button id="prev" aria-label="Previous scan">‹</button>
+    <select id="scan" aria-label="Scan file"></select>
+    <button id="next" aria-label="Next scan">›</button>
+  </div>
+  <output id="count"></output>
+  <span id="state" class="tag">Unreviewed</span>
+  <span id="type"></span>
+  <span id="window"></span>
+</nav>
+<div id="status" role="status" aria-live="polite"></div>
+<p id="error" role="alert" hidden></p>
+<section id="landing">
+  <svg width="240" height="146" viewBox="0 0 240 146" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(21 16)" stroke="#5d7d80" stroke-width="1.15">
+      <path fill="#203036" d="M0 66 98 32 198 61 95 114Z"/>
+      <path d="M0 56 98 21 198 51 95 104Z" fill="#1d2b2e"/>
+      <path d="M0 45 97 10 198 40 95 92Z" fill="#173738" stroke="#5ccebe"/>
+      <path d="M25 35 123 78M47 28 149 64M73 19 175 52M25 57 124 18M48 69 151 26M73 81 175 33" stroke="#52988d"/>
+      <path d="M18 45Q45 57 77 44T126 40 180 38" stroke-width="2.5" stroke="#65dbc6"/>
+      <path d="M18 31 182 27 182 82 18 86Z" fill="#f3a955" fill-opacity=".09" stroke="#f1af64"/>
+      <path d="M18 65 Q45 76 77 64T126 60 181 57" stroke="#ffc786" stroke-width="2.5"/>
+      <path d="M96 0V97" stroke="#ecd48d" stroke-dasharray="3 4"/>
+    </g>
+  </svg>
+  <h2>Inspect a surface patch</h2>
+  <p>Drop one or more <code>wide-ct-v1</code> JSON files here. Inspect the flattened CT alongside native sections at saved locations.</p>
+  <button class="open accent">Choose local files</button>
+  <p class="small">Only one scan is decoded at a time. Nothing is uploaded or stored by the viewer.</p>
+</section>
+<section id="workspace" aria-label="Guide patch review" hidden>
+  <div class="toolbar">
+    <div class="heading"><span class="step">01</span><h2>En-face CT</h2></div>
+    <span id="shape" class="meta"></span>
+    <div class="group compare" role="group" aria-label="Display mode">
+      <button id="pair" aria-pressed="true">Pair</button><button id="wipe" aria-pressed="false">Wipe</button>
+    </div>
+    <div class="group zoom">
+      <button id="less" aria-label="Zoom out of en-face CT">−</button>
+      <button id="fit" title="Reset en-face view" aria-label="Reset en-face view">Fit</button>
+      <button id="more" aria-label="Zoom in on en-face CT">+</button>
+    </div>
+    <label class="check"><input id="sites" type="checkbox" checked>Sites</label>
+    <label class="check"><input id="probe" type="checkbox" checked>Probe</label>
+    <div class="tone">
+      <label for="contrast">Contrast</label>
+      <select id="contrast">
+        <option value="1">1×</option><option value="1.25">1.25×</option>
+        <option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+    </div>
+  </div>
+  <div class="views">
+    <div id="faces">
+      <div class="method a">
+        <span class="token compare">A</span><select class="compare" id="left" aria-label="Surface A"></select>
+        <span id="method-name" class="solo"></span><output id="intensity-a"></output>
+      </div>
+      <div class="method b compare">
+        <span class="token">B</span><select id="right" aria-label="Surface B"></select><output id="intensity-b"></output>
+      </div>
+      <canvas id="surface-a" class="image" role="group" aria-label="Flattened surface A" tabindex="0" aria-describedby="probe-summary gesture"></canvas>
+      <canvas id="surface-b" class="image" role="group" aria-label="Flattened surface B" tabindex="0" aria-describedby="probe-summary gesture"></canvas>
+      <label id="split" hidden><span class="a">A</span><input id="divider" aria-label="Wipe boundary" type="range" min="0" max="100" value="50"><span class="b">B</span></label>
+      <div class="probe-row">
+        <div class="numbers">
+          <label>Row<input id="row" type="number" step="1" min="0" max="640" inputmode="numeric" autocomplete="off"></label>
+          <label>Col<input id="col" type="number" step="1" min="0" max="640" inputmode="numeric" autocomplete="off"></label>
+          <button id="center">Center</button>
+        </div>
+        <output id="probe-summary" aria-live="polite"></output>
+      </div>
+    </div>
+    <aside id="native" aria-label="Native XY section">
+      <div class="heading"><span class="step">02</span><h2>Native XY</h2><output id="plane"></output></div>
+      <canvas id="xy" class="image" role="group" aria-label="Native XY slice and surface contours" tabindex="0" aria-describedby="xy-summary match"></canvas>
+      <div class="controls">
+        <label class="check a"><input id="line-a" type="checkbox" checked><i></i><span class="compare">A</span><span class="solo">Contour</span></label>
+        <label class="check b compare"><input id="line-b" type="checkbox" aria-label="Show contour B" checked><i></i>B</label>
+        <span id="both" class="compare"><i></i>Both</span>
+        <div class="group zoom">
+          <button id="xy-less" aria-label="Zoom out XY">−</button>
+          <button id="xy-fit" aria-label="Reset XY zoom">Fit</button>
+          <button id="xy-more" aria-label="Zoom in XY">+</button>
+        </div>
+      </div>
+      <div class="position"><output id="xy-summary" aria-live="polite"></output><span id="coverage"></span></div>
+      <p class="small" id="downsampled" hidden>Contour pixels can merge at this scale. Zoom in for native pixels.</p>
+      <div id="match"></div>
+      <p class="small" id="z-gap"></p>
+      <details id="coordinates" hidden>
+        <summary id="knot-label">Saved knot coordinates</summary>
+        <div class="location a"><span class="token compare">A</span><output id="xyz-a"></output><button id="locate-a">Locate</button></div>
+        <div class="location b compare"><span class="token">B</span><output id="xyz-b"></output><button id="locate-b">Locate</button></div>
+        <p class="small">Locate moves to the nearest native pixel when the knot rounds to this plane and falls inside the scan crop.</p>
+      </details>
+    </aside>
+    <p id="gesture">Select a point in the flattened CT. Drag to pan when zoomed. Picking a contour pixel on XY selects its approximate triangle center.</p>
+    <section id="strip" aria-labelledby="gallery-title">
+      <div class="gallery-head">
+        <div class="heading"><span class="step">03</span><h2 id="gallery-title">Saved sections</h2></div>
+        <span id="site-name"></span>
+        <button id="return">Go to saved knot</button>
+        <div class="group">
+          <button id="earlier" aria-label="Previous section">‹</button>
+          <output id="position"></output>
+          <button id="later" aria-label="Next section">›</button>
+        </div>
+      </div>
+      <div id="gallery" role="group" aria-label="Select a saved XY section"></div>
+    </section>
+  </div>
+  <footer>
+    <span>Check fiber continuity and the surrounding papyrus in nearby sections. Similar textures alone can mislead.</span>
+    <span>Display levels 0–255 · translated XYZ · voxels</span>
+  </footer>
+</section>
+<div id="drop" hidden>Drop local review files</div>
+<noscript>This offline viewer needs JavaScript to read local data.</noscript>
+</main>
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="heading"><h2 id="guide-title">Reading a guide patch</h2><button id="close" autofocus>Close</button></div>
+  <h3>Flattened CT</h3>
+  <p>Columns run right and rows run down from zero. Each grid knot lies at an even texture pixel. Intensity readouts give the 8-bit display levels before the contrast control. Zoom in to inspect the original pixels. Thin features can disappear at low zoom.</p>
+  <p class="compare">Pair shows two fits at the same grid coordinates. Each uses its own surface. The same row and column can land on different sheets. Wipe keeps A to the left of the divider. Move the divider to compare a feature in place.</p>
+  <h3>Physical sections</h3>
+  <p>The XY view uses one saved CT plane. X increases right and Y down. Coordinates share a translated origin within this file. The signed Z gap measures how far the saved knot lies above or below the plane along Z. It does not measure fit quality.</p>
+  <p>Numbered squares mark the available sections. A white ring marks the probe. Selecting another point loads the closest saved knot in grid space. The XY panel always names this saved knot.</p>
+  <p>Picking a visible contour selects the nearest marked pixel within four screen pixels and places the probe at the approximate triangle center. <span class="compare">When both fits mark the same pixel, A takes precedence. Hide A to inspect B.</span> Hatching marks the area outside the scan. At reduced scale a display pixel shows the nearest contour sample that projects to it. Zoom in for individual native pixels.</p>
+  <p>Where available, expand the saved knot coordinates to check its native position. Locate uses the supplied XYZ at this knot. It only works for a knot that rounds to the displayed plane and lies within the valid crop.</p>
+  <h3>Keys and privacy</h3>
+  <p>Arrow keys move a focused probe. Hold Shift to step ten. Use + or − to zoom and 0 to reset. Bracket keys step through saved sections. File contents stay local. Clear releases the loaded review. Keep scan files private.</p>
+</dialog>
+<script id="payload" type="application/json">__WIDE_CT_JSON__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const XY=321, LIMIT=48*1024*1024;
+const faces=[$('surface-a'),$('surface-b')], native=$('xy');
+const colors=['#4fe6dc','#ff985e','#ffe583'];
+const aRGB=[[79,230,220],[255,152,94],[255,229,131]];
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+const digits=n=>String(n).padStart(2,'0');
+const vector=(v,n,fn)=>Array.isArray(v)&&v.length===n&&v.every(fn);
+const integer=v=>Number.isSafeInteger(v)&&Math.abs(v)<1e8;
+const dimension=v=>integer(v)&&v>=81&&v<=641&&(v-1)%80===0;
+const knot=(v,n)=>integer(v)&&v>=0&&v<n;
+const label=v=>typeof v==='string'&&v.trim().length>0&&v.length<=256&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v);
+const rc=p=>'R'+(Number.isInteger(p.row)?p.row:p.row.toFixed(2))+' C'+(Number.isInteger(p.col)?p.col:p.col.toFixed(2));
+class PacketError extends Error {}
+function need(ok,msg){if(!ok)throw new PacketError(msg)}
+function decode(text,limit) {
+  need(typeof text==='string'&&text.length<=4*Math.ceil(limit/3)&&text.length%4===0,
+    'An encoded image or contour has the wrong length.');
+  let bytes;
+  try {bytes=atob(text)} catch {throw new PacketError('Invalid base64 data.')}
+  need(bytes.length<=limit&&btoa(bytes)===text,'Expected canonical base64 within the image or contour limit.');
+  const out=new Uint8Array(bytes.length);
+  for(let i=0;i<bytes.length;++i)out[i]=bytes.charCodeAt(i);
+  return out;
+}
+function contours(text,maxFace) {
+  const bytes=decode(text,8*XY*XY);
+  need(bytes.length%8===0,'Contour entries must be pixel and triangle pairs.');
+  const input=new DataView(bytes.buffer);
+  const pairs=new Uint32Array(bytes.length/4);
+  let prev=-1;
+  for(let i=0;i<pairs.length;i+=2){
+    const pixel=input.getUint32(i*4,true), face=input.getUint32(i*4+4,true);
+    need(pixel>prev&&pixel<XY*XY&&face>=1&&face<=maxFace,'Invalid contour pixel or triangle label.');
+    pairs[i]=pixel;pairs[i+1]=face;prev=pixel;
+  }
+  return pairs;
+}
+function canvas(w,h=w){
+  const c=document.createElement('canvas');
+  c.width=w;c.height=h;return c;
+}
+async function picture(text,w,h){
+  const bytes=decode(text,w*h*4+65536),head=new DataView(bytes.buffer);
+  need(bytes.length>=45&&head.getUint32(0)===0x89504e47&&head.getUint32(4)===0x0d0a1a0a&&
+    head.getUint32(8)===13&&head.getUint32(12)===0x49484452&&head.getUint32(16)===w&&
+    head.getUint32(20)===h&&bytes[24]===8&&[0,2].includes(bytes[25])&&
+    head.getUint32(bytes.length-12)===0&&head.getUint32(bytes.length-8)===0x49454e44,
+    'Expected a '+w+' × '+h+' grayscale or RGB 8-bit PNG.');
+  const channels=bytes[25]===0?1:3;
+  const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/png'}),
+    {colorSpaceConversion:'none',premultiplyAlpha:'none',imageOrientation:'none'});
+  const c=canvas(w,h);
+  try {
+    need(bitmap.width===w&&bitmap.height===h,'Image dimensions changed during decoding.');
+    const ctx=c.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(bitmap,0,0);
+    const rgba=ctx.getImageData(0,0,w,h).data;
+    const pixels=new Uint8Array(w*h*channels);
+    for(let i=0,k=0;i<rgba.length;i+=4){
+      if(rgba[i+3]!==255)throw new PacketError('Transparency is not supported in scan images.');
+      pixels[k++]=rgba[i];
+      if(channels===3){pixels[k++]=rgba[i+1];pixels[k++]=rgba[i+2]}
+    }
+    return {w,h,channels,pixels};
+  } finally {bitmap.close();c.width=c.height=1}
+}
+
+let epoch=0, queue=[], active=-1, data=null, chain=Promise.resolve();
+async function parsePacket(text,ticket){
+  let raw;
+  try {raw=JSON.parse(text)} catch {throw new PacketError('This is not a complete JSON file.')}
+  text=null;
+  need(raw?.format==='wide-ct-v1'&&label(raw.id)&&typeof raw.synthetic==='boolean',
+    'Choose a wide-ct-v1 scan packet with a case label.');
+  const shape=raw.shape===undefined?[641,641]:raw.shape;
+  need(vector(shape,2,dimension),'Expected [rows, columns] with each dimension 81 to 641 in steps of 80.');
+  const [rows,cols]=shape,maxFace=2*(rows-1)*(cols-1);
+  need(vector(raw.window,2,Number.isFinite)&&0<=raw.window[0]&&raw.window[0]<raw.window[1]&&raw.window[1]<=65535,
+    'Expected an increasing CT source window within 0 to 65535.');
+  need(Array.isArray(raw.methods)&&raw.methods.length>=1&&raw.methods.length<=4&&
+    raw.methods.every(m=>label(m?.name))&&new Set(raw.methods.map(m=>m.name)).size===raw.methods.length&&
+    integer(raw.center)&&raw.center>=0&&raw.center<raw.methods.length,'Expected one to four distinct surface methods and a valid center index.');
+  need(Array.isArray(raw.sections)&&raw.sections.length>=1&&raw.sections.length<=12,
+    'Expected one to twelve native XY sections.');
+  const methods=[], sections=[];
+  const total=raw.methods.length+raw.sections.length;
+  async function decodeImage(item,key,w,h){
+    if(ticket!==epoch)throw new Error('Superseded');
+    $('status').textContent='Reading local CT · '+(1+methods.length+sections.length)+' / '+total;
+    const img=await picture(item[key],w,h);
+    item[key]=null;
+    return img;
+  }
+  for(const m of raw.methods)methods.push({name:m.name,img:await decodeImage(m,'face',2*cols-1,2*rows-1)});
+  for(const s of raw.sections){
+    need(s&&knot(s.row,rows)&&knot(s.col,cols)&&[s.x,s.y,s.z].every(integer)&&
+      (s.label===undefined||label(s.label))&&vector(s.contours,methods.length,t=>typeof t==='string'),
+      'Malformed section, location or contour list.');
+    const v=s.valid===undefined?[0,0,XY,XY]:s.valid;
+    need(vector(v,4,j=>integer(j)&&j>=0&&j<=XY)&&v[0]<=160&&v[1]<=160&&v[2]>160&&v[3]>160,
+      'Section coverage must contain the selected center.');
+    if(s.xyz!==undefined){
+      need(vector(s.xyz,methods.length,p=>vector(p,3,n=>Number.isFinite(n)&&Math.abs(n)<1e8)),
+        'Invalid XYZ sample list.');
+      const [x,y,z]=s.xyz[raw.center];
+      need(Math.round(x)===s.x+160&&Math.round(y)===s.y+160&&Math.round(z)===s.z,
+        'The supplied center knot does not register to this XY crop.');
+    }
+    sections.push({row:s.row,col:s.col,x:s.x,y:s.y,z:s.z,valid:v,xyz:s.xyz,label:s.label,
+      contours:s.contours.map(t=>contours(t,maxFace)),img:await decodeImage(s,'xy',XY,XY)});
+    s.contours=null;
+  }
+  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic};
+}
+function release(){
+  data=null;
+  if(frame)cancelAnimationFrame(frame);
+  frame=0;drag=null;hit=null;located=null;point={row:0,col:0};xy={x:160,y:160};
+  faceView=null;xyView=view(XY);pair=[];
+  document.body.classList.add('single');
+  $('coordinates').open=false;
+  for(const id of ['locate-a','locate-b'])$(id).removeAttribute('aria-label');
+  for(const c of [...faces,native])c.classList.remove('grabbing','zoomed');
+  faces.forEach(c=>c.removeAttribute('aria-label'));
+  clearCache();
+  for(const c of [...faces,native])c.width=c.height=1;
+  for(const id of ['left','right','gallery','type','window','site-name','plane','position',
+      'match','z-gap','probe-summary','xy-summary','intensity-a','intensity-b','coverage','xyz-a','xyz-b','knot-label','method-name','shape'])$(id).replaceChildren();
+  $('row').value=$('col').value='';
+  $('workspace').hidden=true;
+}
+function clear(){
+  ++epoch;release();queue=[];active=-1;
+  $('collection').hidden=$('clear').hidden=$('error').hidden=true;
+  $('scan').replaceChildren();$('status').textContent=$('error').textContent=$('files').value='';
+  $('landing').hidden=false;
+}
+function message(text){$('error').hidden=false;$('error').textContent=text}
+function load(i){
+  if(!queue[i])return;
+  const ticket=++epoch;
+  release();active=i;
+  $('landing').hidden=$('error').hidden=true;
+  $('collection').hidden=$('clear').hidden=false;
+  $('scan').value=i;
+  $('count').textContent=(i+1)+' / '+queue.length;
+  $('prev').disabled=i===0;$('next').disabled=i===queue.length-1;
+  $('status').textContent='Opening scan '+(i+1)+'…';
+  // A new choice cancels publication of older work. Even rapid navigation
+  // decodes one image at a time and never holds two complete cases.
+  chain=chain.then(async()=>{
+    if(ticket!==epoch)return;
+    try{
+      const file=queue[i];
+      need(file.size>0&&file.size<=LIMIT&&/\.json$/i.test(file.name),'Use a JSON packet up to 48 MiB.');
+      const text=await file.text();
+      if(ticket!==epoch)return;
+      const next=await parsePacket(text,ticket);
+      if(ticket!==epoch)return;
+      data=next;
+      $('scan').options[i].textContent=digits(i+1)+' · '+next.id+(queue.length>1?' · '+file.name.slice(0,100):'');
+      openCase();
+    }catch(e){
+      if(ticket===epoch){
+        release();
+        message(e instanceof PacketError?e.message:'Could not decode these local images. Try another scan.');
+      }
+    }finally{if(ticket===epoch)$('status').textContent=''}
+  });
+  return chain;
+}
+function collect(files){
+  if(!files.length)return;
+  if(files.length>24)return message('Select up to 24 local scans together.');
+  const chosen=Array.from(files);
+  clear();queue=chosen;
+  queue.forEach((f,i)=>$('scan').add(new Option(digits(i+1)+' · '+f.name.slice(0,100),i)));
+  return load(0);
+}
+
+
+let pair=[], section=0, point={row:0,col:0}, xy={x:160,y:160}, hit=null;
+let wipe=false, frame=0, drag=null;
+const view=(w,h=w)=>({w,h,ratio:clamp(w/h,.62,2.4),zoom:1,x:(w-1)/2,y:(h-1)/2});
+let faceView=null, xyView=view(XY);
+const cache=new Map();
+let contourMaps=[];
+const saved=()=>data.sections[section];
+const validXY=(x,y)=>{
+  const [x0,y0,x1,y1]=saved().valid;
+  return x>=x0&&y>=y0&&x<x1&&y<y1;
+};
+const visible=i=>i<pair.length&&$(i?'line-b':'line-a').checked;
+function clearCache(){
+  for(const c of cache.values())c.width=c.height=1;
+  cache.clear();contourMaps=[];
+}
+function lines(){
+  if(!contourMaps.length)contourMaps=pair.map(id=>{
+    const a=saved().contours[id],map=new Uint32Array(XY*XY);
+    for(let i=0;i<a.length;i+=2)map[a[i]]=a[i+1];
+    return map;
+  });
+  return contourMaps;
+}
+function level(img,x,y){
+  const k=(y*img.w+x)*img.channels;
+  return img.channels===1?String(img.pixels[k]):img.pixels.subarray(k,k+3).join('/');
+}
+function raster(img,xyLayer=false,contrast=+$('contrast').value){
+  const {pixels,w,h,channels}=img;
+  const source=canvas(w,h),ctx=source.getContext('2d',{alpha:false});
+  const image=ctx.createImageData(w,h), rgba=image.data;
+  const lut=Uint8ClampedArray.from({length:256},(_,i)=>127.5+(i-127.5)*contrast);
+  for(let i=0,k=0;i<rgba.length;i+=4,k+=channels){
+    rgba[i]=lut[pixels[k]];
+    rgba[i+1]=channels===1?rgba[i]:lut[pixels[k+1]];
+    rgba[i+2]=channels===1?rgba[i]:lut[pixels[k+2]];
+    rgba[i+3]=255;
+  }
+  if(xyLayer){
+    const [a,b]=lines(),la=visible(0),lb=visible(1);
+    const [x0,y0,x1,y1]=saved().valid;
+    for(let y=0;y<XY;y++)for(let x=0;x<XY;x++){
+      const p=y*XY+x, i=p*4;
+      if(x<x0||x>=x1||y<y0||y>=y1){
+        const shade=(x+y)%8<2?55:33;
+        rgba[i]=shade;rgba[i+1]=shade+5;rgba[i+2]=shade+6;
+      }else{
+        const mask=(la&&a[p]?1:0)+(lb&&b[p]?2:0);
+        if(mask)rgba.set(aRGB[mask-1],i);
+      }
+    }
+  }
+  ctx.putImageData(image,0,0);
+  return source;
+}
+function texture(id){
+  if(!cache.has(id)){
+    const physical=id==='xy';
+    cache.set(id,raster(physical?saved().img:data.methods[id].img,physical));
+  }
+  return cache.get(id);
+}
+function invalidateXY(){
+  const c=cache.get('xy');
+  if(c)c.width=c.height=1;
+  cache.delete('xy');contourMaps=[];
+}
+// The camera fits the full image without stretching. On a very elongated
+// grid, leave space on the short axis until zooming fills that axis.
+function bounds(v){
+  const w=Math.max(v.w,v.h*v.ratio)/v.zoom,h=w/v.ratio;
+  const limit=(c,n,span)=>span>=n?(n-1)/2:clamp(c,(span-1)/2,n-(span+1)/2);
+  v.x=limit(v.x,v.w,w);v.y=limit(v.y,v.h,h);
+  return {x:v.x-(w-1)/2,y:v.y-(h-1)/2,w,h};
+}
+function atPointer(el,event,v){
+  const r=el.getBoundingClientRect(), box=bounds(v);
+  return {x:box.x+(event.clientX-r.left)*box.w/r.width-.5,
+    y:box.y+(event.clientY-r.top)*box.h/r.height-.5};
+}
+function focus(v,x,y){v.x=x;v.y=y;bounds(v)}
+function changeZoom(v,z,anchor=null){
+  const old=v.zoom;
+  v.zoom=clamp(z,1,v===faceView?16:8);
+  if(anchor){
+    const k=old/v.zoom;
+    focus(v,anchor.x+(v.x-anchor.x)*k,anchor.y+(v.y-anchor.y)*k);
+  }else if(v===faceView)focus(v,point.col*2,point.row*2);
+  else focus(v,xy.x,xy.y);
+  schedule();
+}
+function drawMark(ctx,x,y,r,color,square=false){
+  ctx.beginPath();
+  if(square)ctx.rect(x-r,y-r,2*r,2*r);
+  else{
+    ctx.arc(x,y,r,0,2*Math.PI);
+    for(const sign of [-1,1]){
+      ctx.moveTo(x+sign*(r+3),y);ctx.lineTo(x+sign*(r+10),y);
+      ctx.moveTo(x,y+sign*(r+3));ctx.lineTo(x,y+sign*(r+10));
+    }
+  }
+  ctx.strokeStyle='#000d';ctx.lineWidth=4;ctx.stroke();
+  ctx.strokeStyle=color;ctx.lineWidth=1.6;ctx.stroke();
+}
+// A downsampled row can miss an entire horizontal contour. Keep one
+// real marked source pixel per occupied display pixel. When separate
+// contours project to one pixel, never invent a shared triangle hit.
+function reduceContours(ctx,w,h,box){
+  if(w>=box.w&&h>=box.h)return;
+  const [a,b]=lines(),la=visible(0),lb=visible(1);
+  if(!la&&!lb)return;
+  const image=ctx.getImageData(0,0,w,h);
+  const nearest=new Float64Array(w*h).fill(Infinity);
+  for(let i=0;i<pair.length;i++){
+    if(!visible(i))continue;
+    const marks=saved().contours[pair[i]];
+    for(let j=0;j<marks.length;j+=2){
+      const p=marks[j],u=p%XY,v=Math.floor(p/XY);
+      if(!validXY(u,v))continue;
+      const x=(u+.5-box.x)*w/box.w,y=(v+.5-box.y)*h/box.h;
+      if(x<0||x>=w||y<0||y>=h)continue;
+      const col=Math.floor(x),row=Math.floor(y),k=row*w+col;
+      const d=(x-col-.5)**2+(y-row-.5)**2;
+      if(d>=nearest[k])continue;
+      nearest[k]=d;
+      const mask=(la&&a[p]?1:0)+(lb&&b[p]?2:0);
+      image.data.set(aRGB[mask-1],4*k);
+    }
+  }
+  ctx.putImageData(image,0,0);
+}
+function draw(el,v,id){
+  const {width:css,height:cssH}=el.getBoundingClientRect();
+  if(css<1||cssH<1)return;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const w=Math.round(css*dpr),h=Math.round(cssH*dpr);
+  if(el.width!==w||el.height!==h){el.width=w;el.height=h}
+  const ctx=el.getContext('2d',{alpha:false}),box=bounds(v);
+  const x=i=>(i+.5-box.x)*css/box.w, y=j=>(j+.5-box.y)*cssH/box.h;
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.imageSmoothingEnabled=false;
+  ctx.fillStyle='#0a1112';ctx.fillRect(0,0,w,h);
+  const paint=key=>ctx.drawImage(texture(key),-box.x*w/box.w,-box.y*h/box.h,
+    v.w*w/box.w,v.h*h/box.h);
+  paint(id);
+  if(el===native)reduceContours(ctx,w,h,box);
+  if(el===faces[0]&&wipe){
+    const cut=Math.round(w*Number($('divider').value)/100);
+    ctx.save();ctx.beginPath();ctx.rect(cut,0,w-cut,h);ctx.clip();paint(pair[1]);ctx.restore();
+    if(cut>0&&cut<w){
+      ctx.fillStyle='#061314';ctx.fillRect(cut-2,0,4,h);
+      ctx.fillStyle='#efffff';ctx.fillRect(cut-1,0,2,h);
+    }
+  }
+  ctx.setTransform(w/css,0,0,h/cssH,0,0);
+  if(el===native){
+    if($('probe').checked)drawMark(ctx,x(xy.x),y(xy.y),6,'#fff');
+  }else{
+    if($('sites').checked){
+      data.sections.forEach((s,i)=>{
+        const cur=i===section;
+        const u=x(s.col*2),w=y(s.row*2);
+        drawMark(ctx,u,w,cur?10:4,cur?colors[2]:'#a8d7e1',true);
+        if(css>215||cur){
+          ctx.font='600 10px Menlo,monospace';
+          const a=u+(u>css-24?-21:7),b=w+(w<17?20:-7);
+          ctx.fillStyle='#041516d9';ctx.fillRect(a-2,b-10,16,13);
+          ctx.fillStyle=cur?colors[2]:'#e1eded';ctx.fillText(digits(i+1),a,b);
+        }
+      });
+    }
+    if($('probe').checked)drawMark(ctx,x(point.col*2),y(point.row*2),6,'#fff');
+  }
+  el.classList.toggle('zoomed',v.zoom>1);
+}
+function paint(){
+  frame=0;
+  if(!data)return;
+  draw(faces[0],faceView,pair[0]);
+  if(!wipe&&pair.length>1)draw(faces[1],faceView,pair[1]);
+  draw(native,xyView,'xy');
+  $('downsampled').hidden=native.width*xyView.zoom>=XY;
+  $('return').disabled=point.row===saved().row&&point.col===saved().col&&
+    xy.x===160&&xy.y===160&&located===null&&faceView.zoom===1&&xyView.zoom===1;
+  for(const [k,v] of [['',faceView],['xy-',xyView]]){
+    $(k+'fit').textContent=v.zoom===1?'Fit':Number(v.zoom.toFixed(2))+'×';
+    $(k+'less').disabled=v.zoom<=1;
+    $(k+'more').disabled=v.zoom>=(k?8:16);
+  }
+}
+function schedule(){if(data&&!frame)frame=requestAnimationFrame(paint)}
+
+
+let located=null;
+function locationAt(side){
+  const s=saved();
+  if(!s.xyz)return null;
+  const [u,v,z]=s.xyz[pair[side]];
+  const x=Math.round(u)-s.x,y=Math.round(v)-s.y;
+  const reason=Math.round(z)!==s.z?'Other Z':!validXY(x,y)?'Outside crop':'';
+  return {x,y,reason};
+}
+function describeLocations(){
+  const s=saved();
+  $('coordinates').hidden=!s.xyz;
+  if(!s.xyz)return;
+  $('knot-label').textContent='XYZ at saved knot '+rc(s);
+  for(let side=0;side<pair.length;side++){
+    const key=side?'b':'a';
+    const btn=$('locate-'+key), {reason}=locationAt(side);
+    $('xyz-'+key).textContent=s.xyz[pair[side]].map((v,i)=>'XYZ'[i]+'\u00a0'+v.toFixed(2)).join('  ');
+    btn.disabled=!!reason;
+    btn.textContent=reason||'Locate';
+    btn.setAttribute('aria-label',(reason||'Locate on this slice')+' · '+data.methods[pair[side]].name);
+  }
+}
+function locate(side){
+  if(!data)return;
+  const dest=locationAt(side);
+  if(!dest||dest.reason)return;
+  located=side;hit=null;
+  point={row:saved().row,col:saved().col};
+  xy={x:dest.x,y:dest.y};
+  focus(faceView,2*point.col,2*point.row);
+  focus(xyView,xy.x,xy.y);
+  $('probe').checked=true;
+  describe();
+}
+function methodsChanged(side){
+  if(!data||pair.length===1)return;
+  const n=+$(side?'right':'left').value;
+  if(n===pair[1-side])pair.reverse();
+  else pair[side]=n;
+  $('left').value=pair[0];$('right').value=pair[1];
+  clearCache();
+  if(hit||located!==null)selectSection(section);
+  else describe();
+}
+function describe(){
+  if(!data)return;
+  const s=saved(), sz=data.sections.length;
+  const r=Math.round(point.row),c=Math.round(point.col);
+  $('row').value=r;$('col').value=c;
+  const single=pair.length===1;
+  for(let i=0;i<pair.length;++i){
+    const m=data.methods[pair[i]];
+    faces[i].setAttribute('aria-label',(single?'':(i?'B':'A')+' · ')+m.name+' en-face CT');
+    const value=level(m.img,Math.round(point.col*2),Math.round(point.row*2));
+    $(i?'intensity-b':'intensity-a').textContent='CT '+value;
+  }
+  const source=hit&&!single?(hit.side?'B · ':'A · '):'';
+  $('probe-summary').textContent=hit?
+    source+'Triangle '+hit.face+' · center ≈ '+rc(point):
+    (single?'Knot':'Shared knot')+' · '+rc(point);
+  $('plane').textContent='Z '+s.z;
+  $('xy-summary').textContent='X '+(s.x+xy.x)+'  Y '+(s.y+xy.y)+'  ·  '+
+    (validXY(xy.x,xy.y)?'CT '+level(s.img,xy.x,xy.y):'Outside scan');
+  const absent=pair.map((id,i)=>s.contours[id].length?null:i?'B':'A').filter(Boolean);
+  const notices=[];
+  if(absent.length)notices.push('No intersection'+(single?'':' · '+absent.join(', ')));
+  if(s.valid.join()!=='0,0,321,321')notices.push('Hatched padding');
+  $('coverage').textContent=notices.join(' • ');
+  const exact=point.row===s.row&&point.col===s.col;
+  $('match').textContent=located!==null?'Nearest XY pixel'+(single?'':located?' for B':' for A')+' at '+rc(s)+'.':
+    hit?'Contour hit · '+source+'triangle '+hit.face+
+    '. Grid position is approximate.':exact?'Section for '+rc(s)+(single?'.':' · same XY plane for both fits.'):
+    'No XY at the probe. Nearest saved knot '+rc(s)+' · '+Math.hypot(s.row-point.row,s.col-point.col).toFixed(1)+' grid steps away.';
+  const signed=v=>Math.abs(v)<.005?'0.00':(v>0?'+':'')+v.toFixed(2);
+  const gap=s.xyz?pair.map((id,i)=>(single?'':i?'B ':'A ')+signed(s.xyz[id][2]-s.z)).join('  ·  ')+' vx':'No XYZ supplied';
+  $('z-gap').textContent='ΔZ at '+rc(s)+'  ·  '+gap+'.'+(single?'':' Centered on '+data.methods[data.center].name+'.');
+  $('site-name').textContent=(s.label?s.label+' · ':'')+rc(s)+' · Z '+s.z;
+  $('position').textContent=digits(section+1)+' / '+digits(sz);
+  $('earlier').disabled=section===0;$('later').disabled=section===sz-1;
+  describeLocations();
+  for(const [i,button] of [...$('gallery').children].entries()){
+    if(i===section)button.setAttribute('aria-current','true');
+    else button.removeAttribute('aria-current');
+  }
+  schedule();
+}
+function selectSection(i,moveToSite=true){
+  if(!data||!data.sections[i])return;
+  if(i!==section){
+    section=i;invalidateXY();
+    const box=$('gallery'),b=box.children[i];
+    const left=b.getBoundingClientRect().left-box.getBoundingClientRect().left;
+    if(left<0||left+b.offsetWidth>box.clientWidth)
+      box.scrollLeft+=left-(box.clientWidth-b.offsetWidth)/2;
+  }
+  xy={x:160,y:160};hit=null;located=null;
+  focus(xyView,160,160);
+  if(moveToSite){
+    point={row:saved().row,col:saved().col};
+    focus(faceView,2*point.col,2*point.row);
+  }
+  describe();
+}
+function moveProbe(row,col,recenter=false){
+  point={row:clamp(Math.round(row),0,data.rows-1),col:clamp(Math.round(col),0,data.cols-1)};
+  if(recenter)focus(faceView,2*point.col,2*point.row);
+  let nearest=0,min=Infinity;
+  data.sections.forEach((s,i)=>{
+    const d=(s.row-point.row)**2+(s.col-point.col)**2;
+    if(d<min){nearest=i;min=d}
+  });
+  selectSection(nearest,false);
+}
+// Face IDs are one-based. Odd triangles use TL,TR,BR, even TL,BR,BL.
+// No XYZ interpolation is possible from the raster hit alone.
+function triangleCenter(id){
+  const cell=Math.floor((id-1)/2),stride=data.cols-1;
+  return {row:Math.floor(cell/stride)+(id%2?1:2)/3,col:cell%stride+(id%2?2:1)/3};
+}
+function pinXY(x,y,tap){
+  const old=hit;located=null;
+  xy={x:clamp(Math.round(x),0,320),y:clamp(Math.round(y),0,320)};
+  hit=null;
+  if(old)point={row:saved().row,col:saved().col};
+  const radius=tap?4*bounds(xyView).w/native.getBoundingClientRect().width:0;
+  let distance=Infinity;
+  const maps=lines();
+  if(validXY(xy.x,xy.y)){
+    for(let i=0;i<pair.length;++i){
+      if(!visible(i))continue;
+      for(let v=Math.max(0,Math.floor(y-radius));v<=Math.min(320,Math.ceil(y+radius));++v)
+        for(let u=Math.max(0,Math.floor(x-radius));u<=Math.min(320,Math.ceil(x+radius));++u){
+          const face=maps[i][v*XY+u];
+          const d=(u-x)**2+(v-y)**2;
+          const clicked=u===Math.round(x)&&v===Math.round(y);
+          if(!face||!validXY(u,v)||(!clicked&&d>radius*radius)||d>=distance)continue;
+          distance=d;
+          hit={side:i,face,u,v};
+        }
+    }
+  }
+  if(hit){
+    xy={x:hit.u,y:hit.v};
+    point=triangleCenter(hit.face);
+  }
+  if(hit||old)focus(faceView,point.col*2,point.row*2);
+  describe();
+}
+function gallery(){
+  $('gallery').replaceChildren();
+  data.sections.forEach((s,i)=>{
+    const b=document.createElement('button'), thumb=canvas(112), num=document.createElement('span');
+    const raw=raster(s.img);
+    const ctx=thumb.getContext('2d',{alpha:false});
+    ctx.drawImage(raw,0,0,112,112);raw.width=raw.height=1;
+    b.title='Section '+(i+1)+' · '+(s.label||rc(s))+' · Z '+s.z;
+    b.setAttribute('aria-label',b.title);thumb.setAttribute('aria-hidden','true');
+    num.textContent=digits(i+1);b.append(thumb,num);
+    b.onclick=()=>selectSection(i);
+    $('gallery').append(b);
+  });
+}
+function displayMode(value){
+  value=value&&pair.length>1;
+  wipe=value;
+  $('pair').setAttribute('aria-pressed',String(!value));
+  $('wipe').setAttribute('aria-pressed',String(value));
+  $('faces').classList.toggle('wipe',value);
+  const ratio=faceView.w/faceView.h;
+  document.querySelector('.views').classList.toggle('alongside',ratio>2||(pair.length>1&&!wipe&&ratio>1.3));
+  faces[1].hidden=value||pair.length===1;$('split').hidden=!value;
+  schedule();
+}
+function openCase(){
+  const {rows,cols,methods}=data,single=methods.length===1;
+  pair=single?[0]:[0,1];section=0;
+  faceView=view(2*cols-1,2*rows-1);xyView=view(XY);
+  document.body.classList.toggle('single',single);
+  document.querySelector('.views').classList.toggle('landscape',cols>1.3*rows);
+  $('faces').style.setProperty('--ratio',String(faceView.ratio));
+  $('shape').textContent=rows+' rows × '+cols+' cols · '+faceView.w+' × '+faceView.h+' px';
+  $('row').max=rows-1;$('col').max=cols-1;
+  $('method-name').textContent=single?methods[0].name:'';
+  $('type').textContent=data.synthetic?'Synthetic CT':'CT active';
+  $('type').classList.toggle('synthetic',data.synthetic);
+  $('window').textContent='Window '+data.window.join('–');
+  if(!single)for(const [i,id] of ['left','right'].entries()){
+    methods.forEach((m,j)=>$(id).add(new Option(m.name,j)));
+    $(id).value=i;
+  }
+  for(const id of ['line-a','line-b','probe','sites'])$(id).checked=true;
+  $('contrast').value='1';$('divider').value=50;
+  $('workspace').hidden=false;
+  gallery();displayMode(!single&&innerWidth<545);selectSection(0);
+}
+
+
+function wireCanvas(el){
+  const camera=()=>el===native?xyView:faceView;
+  el.addEventListener('pointerdown',e=>{
+    if(!data||!e.isPrimary||e.button!==0)return;
+    const v=camera(), r=el.getBoundingClientRect();
+    el.focus({preventScroll:true});el.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,el,x:e.clientX,y:e.clientY,cx:v.x,cy:v.y,pan:false,
+      split:el===faces[0]&&wipe&&Math.abs((e.clientX-r.left)-r.width*$('divider').value/100)<7};
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!data||!drag||drag.id!==e.pointerId||drag.el!==el)return;
+    const v=camera(),r=el.getBoundingClientRect();
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!drag.pan&&Math.hypot(dx,dy)<4)return;
+    drag.pan=true;
+    if(drag.split)$('divider').value=100*(e.clientX-r.left)/r.width;
+    else if(v.zoom>1){
+      el.classList.add('grabbing');
+      const box=bounds(v);
+      focus(v,drag.cx-dx*box.w/r.width,drag.cy-dy*box.h/r.height);
+    }
+    schedule();
+  });
+  function clearPointer(){
+    el.classList.remove('grabbing');
+    if(drag?.el===el)drag=null;
+  }
+  el.addEventListener('pointerup',e=>{
+    if(!data||!drag||drag.id!==e.pointerId||drag.el!==el)return;
+    if(!drag.pan){
+      const v=camera(),p=atPointer(el,e,v);
+      if(p.x<-.5||p.x>=v.w-.5||p.y<-.5||p.y>=v.h-.5){clearPointer();return}
+      if(el===native)pinXY(p.x,p.y,true);
+      else {
+        const d=$('sites').checked?8*bounds(faceView).w/el.getBoundingClientRect().width:0;
+        let which=-1,dist=d;
+        if(d>0)data.sections.forEach((s,i)=>{
+          const len=Math.hypot(s.col*2-p.x,s.row*2-p.y);
+          if(len<dist){dist=len;which=i}
+        });
+        if(which>=0)selectSection(which);
+        else moveProbe(p.y/2,p.x/2);
+      }
+    }
+    clearPointer();
+  });
+  el.addEventListener('lostpointercapture',clearPointer);
+  el.addEventListener('pointercancel',clearPointer);
+  el.addEventListener('wheel',e=>{
+    if(!data||e.ctrlKey||e.metaKey||!e.deltaY)return;
+    const v=camera();
+    if(v.zoom===1&&e.deltaY>0)return;
+    e.preventDefault();
+    changeZoom(v,v.zoom*(e.deltaY<0?1.25:.8),atPointer(el,e,v));
+  },{passive:false});
+  el.addEventListener('keydown',e=>{
+    if(!data||e.ctrlKey||e.altKey||e.metaKey)return;
+    const v=camera(),d=e.shiftKey?10:1;
+    const move={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+    if(move){
+      const [x,y]=move;
+      if(el===native){
+        pinXY(xy.x+d*x,xy.y+d*y,false);
+        focus(v,xy.x,xy.y);
+      }else moveProbe(Math.round(point.row)+d*y,Math.round(point.col)+d*x,true);
+    }else if(['+','=','-','0'].includes(e.key))changeZoom(v,e.key==='0'?1:v.zoom*(e.key==='-'?.5:2));
+    else return;
+    e.preventDefault();
+  });
+}
+
+for(const c of [...faces,native])wireCanvas(c);
+for(const id of ['line-a','line-b']){
+  $(id).onchange=()=>{
+    if(!data)return;
+    invalidateXY();
+    if(hit&&!visible(hit.side))pinXY(xy.x,xy.y,false);
+    else schedule();
+  };
+}
+for(const id of ['sites','probe','divider'])$(id).oninput=schedule;
+$('contrast').onchange=()=>{clearCache();schedule()};
+$('left').onchange=()=>methodsChanged(0);
+$('right').onchange=()=>methodsChanged(1);
+$('pair').onclick=()=>displayMode(false);
+$('wipe').onclick=()=>displayMode(true);
+$('earlier').onclick=()=>selectSection(section-1);
+$('later').onclick=()=>selectSection(section+1);
+$('return').onclick=()=>selectSection(section);
+$('locate-a').onclick=()=>locate(0);
+$('locate-b').onclick=()=>locate(1);
+$('center').onclick=()=>moveProbe((data.rows-1)/2,(data.cols-1)/2,true);
+for(const id of ['row','col']){
+  const input=$(id);
+  input.onchange=()=>{
+    if(!data)return;
+    const n=input.valueAsNumber;
+    if(!knot(n,id==='row'?data.rows:data.cols)){input.value=Math.round(point[id]);return}
+    moveProbe(id==='row'?n:point.row,id==='col'?n:point.col,true);
+  };
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();input.blur()}};
+}
+for(const k of ['','xy-']){
+  const get=()=>k?xyView:faceView;
+  $(k+'more').onclick=()=>changeZoom(get(),get().zoom*2);
+  $(k+'less').onclick=()=>changeZoom(get(),get().zoom/2);
+  $(k+'fit').onclick=()=>changeZoom(get(),1);
+}
+$('scan').onchange=()=>load(+$('scan').value);
+$('prev').onclick=()=>load(active-1);
+$('next').onclick=()=>load(active+1);
+$('clear').onclick=clear;
+$('help').onclick=()=>$('guide').showModal();
+$('close').onclick=()=>$('guide').close();
+$('files').onchange=e=>collect(e.target.files);
+for(const b of document.querySelectorAll('.open'))b.onclick=()=>$('files').click();
+window.addEventListener('keydown',e=>{
+  if(!data||$('guide').open||e.altKey||e.metaKey||e.ctrlKey||['INPUT','SELECT'].includes(e.target.tagName))return;
+  if(e.key==='['||e.key===']'){
+    e.preventDefault();selectSection(section+(e.key==='['?-1:1));
+  }
+});
+let depth=0;
+window.addEventListener('dragenter',e=>{
+  e.preventDefault();
+  if(e.dataTransfer?.types.includes('Files')){depth++;$('drop').hidden=false}
+});
+window.addEventListener('dragleave',()=>{if(--depth<=0){depth=0;$('drop').hidden=true}});
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>{
+  e.preventDefault();depth=0;$('drop').hidden=true;
+  if(e.dataTransfer?.files.length)collect(e.dataTransfer.files);
+});
+const resize=new ResizeObserver(schedule);
+for(const c of [...faces,native])resize.observe(c);
+window.addEventListener('pagehide',clear);
+function embedded(){
+  const slot=$('payload'),value=slot.textContent.trim();
+  slot.remove();
+  if(value.startsWith('{'))collect([new File([value],'embedded.json',{type:'application/json'})]);
+}
+embedded();
+</script>
+</body>
+</html>

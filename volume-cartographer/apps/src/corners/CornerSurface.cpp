@@ -5,6 +5,7 @@
 #include "CornerPhase.hpp"
 #include "CornerReview.hpp"
 #include "CornerSections.hpp"
+#include "GuidePatchSections.hpp"
 
 #include <opencv2/core.hpp>
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
@@ -357,8 +358,9 @@ vcr::tifxyz::Surface fitSurface(
 {
     if (options.sections && (!ct || !inspection))
         throw std::invalid_argument("CT sections require a review and a registered CT volume");
-    if (options.editable && ct == &m7) throw std::invalid_argument("CT must be distinct from M7");
-    if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
+    if ((options.editable || chart.wide) && ct == &m7)
+        throw std::invalid_argument("CT must be distinct from M7");
+    if (ct && !inspection) throw std::invalid_argument("CT is only used for inspection");
     section::checkVolume(m7, false);
     if (ct) {
         section::checkVolume(*ct, true);
@@ -370,9 +372,18 @@ vcr::tifxyz::Surface fitSurface(
         throw std::invalid_argument("sparse M7 must use zero as its missing-chunk fill");
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
     const bool four = !chart.wide && anchors.size() == 4;
-    if (chart.wide && (options.pathConsensus || options.comparePaths || options.editable || inspection || ct))
-        throw std::invalid_argument("a guide patch requires a global phase fit without a profile review");
     const int h = chart.rows, w = chart.cols;
+    if (chart.wide) {
+        if (options.pathConsensus || options.comparePaths || options.editable)
+            throw std::invalid_argument("a guide patch requires a global phase fit");
+        if (inspection && !options.sections)
+            throw std::invalid_argument("a guide patch review requires CT sections");
+    }
+    if (!options.sectionAt.empty()) {
+        if (!chart.wide || !options.sections)
+            throw std::invalid_argument("custom section positions require guide patch sections");
+        section::validateGuideSites(h, w, options.sectionAt);
+    }
     if (options.editable && (!four || h != 81 || w != 81 || options.pathConsensus ||
                              options.comparePaths || !ct || !inspection))
         throw std::invalid_argument("editing requires a four-corner 81 x 81 phase review with CT");
@@ -404,7 +415,7 @@ vcr::tifxyz::Surface fitSurface(
     // Match the exact input available to the offline inspector. The phase
     // estimate and the support diagnostics still use full-precision samples.
     std::vector<std::uint8_t> displayed;
-    if (inspection) displayed = section::displayBytes(stack);
+    if (inspection && !chart.wide) displayed = section::displayBytes(stack);
     const bool edited = !request.clicks.empty();
     AssistedResult correction;
     if (edited) {
@@ -446,7 +457,14 @@ vcr::tifxyz::Surface fitSurface(
     int peak = 0;
     nlohmann::json editing;
     const auto diagnostics = cornerReview(h, w, stack, offsets);
-    if (inspection) {
+    if (inspection && chart.wide) {
+        // Keep only the rendered packet. A full normal-profile dump for
+        // a 641 by 641 chart would contain over 73 million display values.
+        CornerInspection review;
+        review.sections = section::reviewGuidePatch(*ct, h, w, xyz, options.sectionAt, offsets,
+                                                    diagnostics.weakCell);
+        *inspection = std::move(review);
+    } else if (inspection) {
         CornerInspection review;
         std::vector<float> other;
         review.offsets = offsets;
@@ -578,10 +596,11 @@ vcr::tifxyz::Surface surfaceFromGuides(
 
 vcr::tifxyz::Surface surfaceFromGuidePatch(
     std::span<const std::array<double, 3>> guides, int guideRows, int guideCols,
-    const vcr::zarr::OpenedArray& m7, const CornerOptions& options)
+    const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
     const auto chart = guidePatch(guides, guideRows, guideCols, options);
-    return fitSurface(guides, chart, m7, options, nullptr, nullptr);
+    return fitSurface(guides, chart, m7, options, inspection, ct);
 }
 
 } // namespace vc::snap

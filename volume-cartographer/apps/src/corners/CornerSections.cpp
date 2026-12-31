@@ -1,11 +1,10 @@
 #include "CornerSections.hpp"
+#include "CornerSlice.hpp"
 
-#include <vc_reader/sampling.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -50,41 +49,20 @@ struct Fit {
     }
 };
 
-// One-based row-major face IDs. Zero is background. The largest chart
-// (181 x 181) has 64,800 faces, within the reader's uint16 label range.
-struct Faces {
-    std::vector<std::int32_t> indices;
-    std::vector<std::uint16_t> labels;
-
-    Faces(int rows, int cols) : labels(2 * (rows - 1) * (cols - 1))
-    {
-        std::iota(labels.begin(), labels.end(), std::uint16_t{1});
-        indices.reserve(3 * labels.size());
-        for (int r = 0; r + 1 < rows; ++r)
-            for (int c = 0; c + 1 < cols; ++c) {
-                const int a = r * cols + c;
-                indices.insert(indices.end(), {a, a + 1, a + cols + 1, a, a + cols + 1, a + cols});
-            }
+std::vector<int> contour(const Fit& fit, int rows, int cols, int width, int height, int z,
+                         std::size_t& remaining)
+{
+    const auto raster = rasterFaces(fit.xyz, rows, cols, width, height, z);
+    std::vector<int> sparse;
+    for (int i = 0; i < width * height; ++i) {
+        if (!raster[i]) continue;
+        if (!remaining) throw std::runtime_error("too many CT contour pixels for local review");
+        --remaining;
+        sparse.push_back(i);
+        sparse.push_back(static_cast<int>(raster[i]));
     }
-
-    std::vector<int> contour(const Fit& fit, int width, int height, int z,
-                             std::size_t& remaining) const
-    {
-        const vcr::geometry::MeshSlice mesh{fit.xyz.data(), indices.data(), labels.data(),
-                                             fit.xyz.size() / 3, labels.size()};
-        std::vector<std::uint16_t> raster(width * height);
-        vcr::geometry::raster_slice(-1, mesh, z, {width, height, raster.data()});
-        std::vector<int> sparse;
-        for (int i = 0; i < width * height; ++i) {
-            if (!raster[i]) continue;
-            if (!remaining) throw std::runtime_error("too many CT contour pixels for local review");
-            --remaining;
-            sparse.push_back(i);
-            sparse.push_back(raster[i]);
-        }
-        return sparse;
-    }
-};
+    return sparse;
+}
 
 std::set<int> planes(const std::vector<Fit>& fits, const Selection& view, int depth)
 {
@@ -177,7 +155,6 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
     add(primary, edited ? editMethod : (view.pathFirst ? "path" : "phase"));
     if (!alternative.empty()) add(alternative, edited || view.pathFirst ? "phase" : "path");
 
-    const Faces faces(rows, cols);
     std::size_t remaining = 800000; // Bound JSON expansion even for coplanar faces.
     request.order = 0;
     for (int z : planes(fits, view, depth)) {
@@ -187,7 +164,7 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
         nlohmann::json slice = {{"z", z},
             {"gray8", pixels(vcr::grid::sample(plane, request), width * height, ct, window)}};
         for (const auto& fit : fits)
-            slice["contours"].push_back(faces.contour(fit, width, height, z, remaining));
+            slice["contours"].push_back(contour(fit, rows, cols, width, height, z, remaining));
         packet["slices"].push_back(std::move(slice));
     }
     return packet;

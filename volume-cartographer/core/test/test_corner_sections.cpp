@@ -3,6 +3,7 @@
 #include "CornerSurface.hpp"
 #include "CornerAssisted.hpp"
 #include "CornerSections.hpp"
+#include "CornerSlice.hpp"
 #include "support/TempDir.hpp"
 
 #include <vc_reader/array.hpp>
@@ -466,4 +467,83 @@ TEST_CASE("CT section comparison requires two complete charts with valid landmar
     view.peak = 0;
     view.weak[1] = -1;
     CHECK_THROWS_AS((void)render(grid), std::invalid_argument);
+}
+
+TEST_CASE("A guide patch review stores only matched sections and preserves the exact tifxyz")
+{
+    Scan scan(81, 81);
+    const auto fit = [&](CornerInspection* out, const vcr::zarr::OpenedArray* ct) {
+        return surfaceFromGuidePatch(scan.corners, 2, 2, *scan.m7.array, scan.options, out, ct);
+    };
+    const auto original = fit(nullptr, nullptr);
+    CornerInspection review;
+    review.offsets.push_back(30.f);
+    review.ct.push_back(240);
+    review.m7.push_back(255);
+    const auto ct = scan.ct.array.get();
+    CHECK_THROWS_AS((void)fit(&review, ct), std::invalid_argument);
+    scan.options.sections = true;
+    CHECK_THROWS_AS((void)fit(&review, nullptr), std::invalid_argument);
+    CHECK_THROWS_AS((void)fit(&review, scan.m7.array.get()), std::invalid_argument);
+    const auto actual = fit(&review, ct);
+    CHECK(original.xyz() == actual.xyz());
+    CHECK(original.metadata().extra == actual.metadata().extra);
+    CHECK(review.offsets.empty());
+    CHECK(review.ct.empty());
+    CHECK(review.m7.empty());
+    const auto& packet = review.sections;
+    CHECK(packet.at("format") == "wide-ct-v1");
+    CHECK(packet.at("shape") == Json::array({81, 81}));
+    CHECK(packet.at("methods").size() == 1);
+    CHECK(packet.at("methods").at(0).at("face").get<std::string>().starts_with("iVBOR"));
+    std::set<std::array<int, 2>> seen;
+    for (const auto& site : packet.at("sections")) {
+        const int row = site.at("row"), col = site.at("col");
+        CHECK((row > 0 && row < 80 && col > 0 && col < 80));
+        CHECK(seen.insert({row, col}).second);
+        CHECK(site.at("label").is_string());
+        CHECK(site.at("xy").get<std::string>().starts_with("iVBOR"));
+        CHECK(site.at("contours").size() == 1);
+    }
+    CHECK((seen.size() >= 5 && seen.size() <= 8));
+    CHECK(seen.contains({40, 40}));
+    CHECK(seen.contains(original.metadata().extra.at("corner_fit").at("weak_support_cell")
+                            .get<std::array<int, 2>>()));
+    scan.options.sectionAt = {{79, 1}, {1, 79}};
+    CHECK_THROWS_AS((void)scan.fit(review), std::invalid_argument);
+    CHECK(fit(&review, ct).xyz() == original.xyz());
+    const auto& sites = review.sections.at("sections");
+    REQUIRE(sites.size() == 2);
+    CHECK(sites[0].at("row") == 79);
+    CHECK(sites[0].at("col") == 1);
+    CHECK(sites[1].at("row") == 1);
+    CHECK(sites[1].at("col") == 79);
+    for (auto q : {std::array{1, 79}, std::array{0, 5}, std::array{5, 80}, std::array{-1, 20}}) {
+        scan.options.sectionAt.front() = q;
+        CHECK_THROWS_AS((void)fit(&review, ct), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Patch contours preserve the original triangle number across uint16 batches")
+{
+    // A vertical sheet. Integer z slices are halfway between successive
+    // vertex rows, so each marked pixel has an unambiguous source strip.
+    constexpr int rows = 241, cols = 241, width = 256, height = 7;
+    std::vector<float> xyz;
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c)
+            xyz.insert(xyz.end(), {8.f + c, 3.f, 2.f * r});
+    for (int r : {0, 136, 239}) {
+        const auto mask = section::rasterFaces(xyz, rows, cols, width, height, 2 * r + 1);
+        const auto first = std::uint32_t(2 * r * (cols - 1));
+        REQUIRE(mask.size() == width * height);
+        int covered = 0;
+        for (int i = 0; i < width * height; ++i) {
+            if (!mask[i]) continue;
+            CHECK(i / width == 3);
+            CHECK((mask[i] > first && mask[i] <= first + 2 * (cols - 1)));
+            ++covered;
+        }
+        CHECK(covered >= 240);
+    }
 }

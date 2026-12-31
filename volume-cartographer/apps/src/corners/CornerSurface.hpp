@@ -30,6 +30,7 @@ struct CornerOptions {
     bool assisted = false;      // Also allow noisy observations. The active receipt selects the method.
     bool confirmLargeShift = false;
     std::optional<nlohmann::json> corrections; // Complete set, relative to the original phase fit.
+    std::vector<std::array<int, 2>> sectionAt; // Guide patch only. Zero-based interior row, column.
 };
 
 struct CornerVolume {
@@ -45,7 +46,8 @@ struct CornerVolume {
     std::shared_ptr<vcr::MemoryCache> cache = nullptr);
 
 // Optional local review data. Only the M7 profiles enter the optimizer.
-// Each vertex owns 89 consecutive display values at offsets -44 through +44.
+// A corner or nine-guide review stores 89 display values per vertex at
+// offsets -44 through +44. A rectangular guide patch stores only sections.
 struct CornerInspection {
     std::vector<float> offsets;
     std::vector<std::uint8_t> m7;
@@ -68,8 +70,10 @@ struct CornerInspection {
 // One natural cubic chart through a rectangular grid. Guide positions are
 // row-major and each consecutive pair spans 80 intervals in the output.
 // This entry point uses the global phase objective even for a 2 x 2 grid.
+// Reviewing a guide patch requires sections and a registered CT.
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromGuidePatch(
     std::span<const std::array<double, 3>> guides, int guideRows, int guideCols,
-    const vcr::zarr::OpenedArray& m7, const CornerOptions& options);
+    const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
 
 } // namespace vc::snap
