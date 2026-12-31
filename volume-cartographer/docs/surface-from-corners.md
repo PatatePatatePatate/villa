@@ -39,8 +39,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
   test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted \
-  test_corner_stitch test_corner_blend test_pinned_grid test_wide_phase
-ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted|stitch|blend)|test_pinned_grid|test_wide_phase)$' --output-on-failure
+  test_corner_stitch test_corner_blend test_corner_anchor test_pinned_grid test_wide_phase
+ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted|stitch|blend|anchor)|test_pinned_grid|test_wide_phase)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -317,7 +317,7 @@ with every guide fixed. The resulting tifxyz method is
 The earlier `--path-consensus` and `--compare-paths` modes have different
 estimators and grid requirements.
 
-### Fit individual cells and compare all four estimates
+### Fit individual cells and compare four estimates
 
 Replace `--guide-fit joint` in the example with `--guide-fit guarded` or
 `--guide-fit blend`. Both methods work with `--output` or `--dry-run` using
@@ -353,6 +353,38 @@ With four views, the reported disagreement at each vertex is the largest
 of the six pairwise XYZ distances. The command summarizes this field by
 its mean, maximum and peak position. Choosing another primary estimate can
 change the XY plane. Use the same packet for a fixed-plane comparison.
+
+### Correct a Blend fit using neighboring depth profiles
+
+Use `--guide-fit anchor` with `--guide-shape` to try a correction where
+adjacent M7 peaks run together or change spacing. It uses the same guides
+and M7 profiles as Blend. No additional point or CT image enters the fit.
+Use the command in [the Joint example](#compare-the-global-and-joint-fits)
+with these final options and a fresh review directory.
+
+```sh
+  --guide-fit anchor --compare-guides --keep-fits
+```
+
+The comparison shows **Anchor, Blend, Joint, Guarded** in that order.
+`proposal.tifxyz` holds Anchor (`guide-patch-anchor-v1`). The other three
+files are `blend.tifxyz`, `joint.tifxyz` and `guarded.tifxyz`. Omit
+`--keep-fits` to save just the primary mesh and the comparison images.
+Use `--output` or `--dry-run` without the comparison for a single fit.
+
+Starting from Blend, Anchor estimates how far the peaks move between
+neighboring profiles. It compares cumulative M7 values in two depth
+windows. The broader window also allows a change in peak spacing. It
+integrates the shifts over the grid, subtracts smooth interpolants of
+the guide residuals, and favors the narrower estimate where local support
+is strong. The correction target uses 55% of the difference from Blend,
+clipped to ±18 voxels before scaling. A final smoothing solve fixes every
+guide and the saved depths stay within ±42 voxels.
+
+The correction can move a good estimate away from the desired winding.
+In particular, peaks that disappear or exchange strength can produce
+misleading shifts. Compare Anchor directly with Blend in the same XY
+planes and check the raw CT on either side of the questionable region.
 
 ### Return to a saved fit for different CT sections
 
@@ -903,8 +935,9 @@ Inspect both estimates in CT when the choice affects a reconstruction.
 
 ### Which guide fit to try first
 
-On 44 additional curved regions, Blend had the lowest mean distance to
-existing reference meshes. Joint was close and uses only the natural
+In a comparison on 44 additional curved regions before Anchor was
+developed, Blend had the lowest mean distance to existing reference
+meshes. Joint was close and uses only the natural
 chart profiles. Use Joint to limit sampling, or compare all four when the
 extra reads are affordable. Inspect the original CT before accepting
 either proposal. Guide errors and disagreements near another sheet can

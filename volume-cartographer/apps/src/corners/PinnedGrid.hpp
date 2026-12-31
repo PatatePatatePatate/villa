@@ -131,17 +131,42 @@ public:
         system_(n, n) = -screen * rows * cols;
     }
 
-    // The caller supplies the complete double RHS, including screen * target.
-    // Return row-major float offsets without clipping, with exact zero guides.
-    [[nodiscard]] std::vector<float> solve(const cv::Mat1d& rhs) const
+private:
+    cv::Mat1d filtered(const cv::Mat1d& rhs) const
     {
         if (rhs.dims != 2 || rhs.size() != inverse_.size() || !cv::checkRange(rhs))
             throw std::invalid_argument("expected a finite RHS matching the pinned grid");
+        cv::Mat1d spectrum = cols_.transform(rows_.transform(rhs, false).t(), false).t();
+        cv::multiply(spectrum, inverse_, spectrum);
+        return spectrum;
+    }
+
+    cv::Mat1d reconstruct(const cv::Mat1d& spectrum) const
+    {
+        return rows_.transform(cols_.transform(spectrum.t(), true).t(), true);
+    }
+
+public:
+    // The same screened operator without point constraints. Recover its
+    // constant mode from the sum of the RHS, before rounding to float.
+    [[nodiscard]] cv::Mat1d solveFree(const cv::Mat1d& rhs) const
+    {
+        const int n = system_.rows - 1;
+        const double mass = -system_(n, n);
+        if (!(mass > 0)) throw std::invalid_argument("a free solve needs a positive screen");
+        auto z = reconstruct(filtered(rhs));
+        z += cv::sum(rhs)[0] / mass;
+        if (!cv::checkRange(z)) throw std::runtime_error("invalid free grid solution");
+        return z;
+    }
+
+    // Retain full precision when applying a correction to an existing field.
+    [[nodiscard]] cv::Mat1d solvePrecise(const cv::Mat1d& rhs) const
+    {
         const int n = system_.rows - 1;
         const auto& r = rows_.guides;
         const auto& c = cols_.guides;
-        cv::Mat1d spectrum = cols_.transform(rows_.transform(rhs, false).t(), false).t();
-        cv::multiply(spectrum, inverse_, spectrum);
+        auto spectrum = filtered(rhs);
         const cv::Mat1d atGuides = r * spectrum * c.t();
         cv::Mat1d values(n + 1, 1), solution;
         for (int i = 0; i < n; ++i) values(i) = -atGuides(i);
@@ -153,8 +178,7 @@ public:
         const cv::Mat1d weights = solution.rowRange(0, n).reshape(1, r.rows);
         const cv::Mat1d correction = r.t() * weights * c;
         spectrum += correction.mul(inverse_);
-        const cv::Mat1d z = rows_.transform(cols_.transform(spectrum.t(), true).t(), true);
-        std::vector<float> out(z.total());
+        auto z = reconstruct(spectrum);
         for (int i = 0; i < z.rows; ++i) {
             for (int j = 0; j < z.cols; ++j) {
                 const double v = z(i, j) + solution(n);
@@ -163,10 +187,18 @@ public:
                 const bool pinned = i % rows_.step == 0 && j % cols_.step == 0;
                 if (pinned && std::abs(v) > 1e-6)
                     throw std::runtime_error("guide constraint residual exceeds tolerance");
-                out[i * z.cols + j] = pinned ? 0.f : static_cast<float>(v);
+                z(i, j) = pinned ? 0. : v;
             }
         }
-        return out;
+        return z;
+    }
+
+    // The caller supplies the complete double RHS, including screen * target.
+    // Return row-major float offsets without clipping, with exact zero guides.
+    [[nodiscard]] std::vector<float> solve(const cv::Mat1d& rhs) const
+    {
+        const auto z = solvePrecise(rhs);
+        return std::vector<float>(z[0], z[0] + z.total());
     }
 };
 

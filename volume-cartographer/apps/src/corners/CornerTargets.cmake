@@ -6,7 +6,8 @@ function(vc_add_corner_app)
     add_executable(vc_surface_from_corners
         "${src}/../vc_surface_from_corners.cpp" "${src}/CornerPoints.cpp" "${src}/GuidePatchReslice.cpp"
         "${src}/CornerPhase.cpp" "${src}/CornerSurface.cpp" "${src}/CornerSections.cpp"
-        "${src}/GuidePatchSections.cpp" "${src}/GuidePatchFit.cpp" "${src}/CornerStitch.cpp" "${src}/CornerBlend.cpp")
+        "${src}/GuidePatchSections.cpp" "${src}/GuidePatchFit.cpp" "${src}/CornerStitch.cpp"
+        "${src}/CornerBlend.cpp" "${src}/CornerAnchor.cpp")
     target_link_libraries(vc_surface_from_corners PRIVATE
         vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core Boost::program_options)
 endfunction()
@@ -34,7 +35,7 @@ function(vc_add_corner_tests)
             INCLUDES "${src}"
             LIBS doctest::doctest opencv_core)
     endforeach()
-    foreach(kernel Stitch Blend)
+    foreach(kernel Stitch Blend Anchor)
         string(TOLOWER "${kernel}" name)
         vc_add_test(NAME test_corner_${name}
             SOURCES "${tests}/test_corner_${name}.cpp" "${src}/Corner${kernel}.cpp"
@@ -44,7 +45,8 @@ function(vc_add_corner_tests)
     foreach(target test_corner_surface test_corner_sections)
         vc_add_test(NAME ${target}
             SOURCES "${tests}/${target}.cpp" "${src}/CornerSurface.cpp" "${src}/CornerPhase.cpp" "${src}/CornerSections.cpp"
-                    "${src}/GuidePatchSections.cpp" "${src}/GuidePatchFit.cpp" "${src}/CornerStitch.cpp" "${src}/CornerBlend.cpp"
+                    "${src}/GuidePatchSections.cpp" "${src}/GuidePatchFit.cpp" "${src}/CornerStitch.cpp"
+                    "${src}/CornerBlend.cpp" "${src}/CornerAnchor.cpp"
             INCLUDES "${src}"
             LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
     endforeach()

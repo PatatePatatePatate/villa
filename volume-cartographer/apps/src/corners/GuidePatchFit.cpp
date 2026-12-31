@@ -1,4 +1,5 @@
 #include "CornerChart.hpp"
+#include "CornerAnchor.hpp"
 #include "CornerBlend.hpp"
 #include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
@@ -42,20 +43,37 @@ JoinResult joinCells(Anchors guides, const Chart& chart, const Volume& m7, bool 
     return joinGuideCells(nr, nc, cells);
 }
 
-Estimate blend(Anchors guides, const Chart& chart, const Estimate& global,
-               const Estimate& guarded, const Estimate& joint)
+// The first estimate stays primary. Keep its three most useful comparisons
+// within the four-view limit, even when further estimators are available.
+std::span<const GuideFit> comparisonGroup(GuideFit mode)
 {
-    // Reconstruct the unrounded frame only here. Registration uses
-    // sub-voxel distances between charts at large native coordinates.
-    std::vector<double> x(chart.xyz.size()), n(chart.xyz.size());
-    guide_detail::sample<true, double>(chart.guideRows, chart.guideCols, guides, x, n);
-    Estimate out;
-    out.depth = blendGuidePatch(chart.rows, chart.cols, x, n, global.xyz, guarded.xyz, joint.depth);
-    out.xyz.resize(x.size());
-    for (std::size_t i = 0; i < x.size(); ++i)
-        out.xyz[i] = static_cast<float>(x[i] + n[i] * out.depth[i / 3]);
-    return out;
+    using enum GuideFit;
+    static constexpr std::array normal{Global, Joint};
+    static constexpr std::array cells{Global, Joint, Guarded, Blend};
+    static constexpr std::array calibration{Anchor, Blend, Joint, Guarded};
+    if (mode == Anchor) return calibration;
+    if (mode == Global || mode == Joint) return normal;
+    return cells;
 }
+
+// Registration uses sub-voxel distances at large native coordinates.
+// Keep the natural frame in double precision until each output is stored.
+struct NaturalFrame {
+    std::vector<double> x, n;
+
+    NaturalFrame(Anchors guides, const Chart& chart) : x(chart.xyz.size()), n(chart.xyz.size())
+    {
+        guide_detail::sample<true, double>(chart.guideRows, chart.guideCols, guides, x, n);
+    }
+
+    Estimate place(std::vector<float> z) const
+    {
+        std::vector<float> xyz(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+            xyz[i] = static_cast<float>(x[i] + n[i] * z[i / 3]);
+        return {std::move(xyz), std::move(z)};
+    }
+};
 
 // Joined cells can move tangentially. Measure M7 at the actual XYZ
 // positions, not at projections onto the natural chart. Project only
@@ -145,8 +163,8 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
     const int h = chart.rows, w = chart.cols;
     const auto selected = options.guideFit;
     const bool paired = options.compareGuides;
-    const bool cells = selected == Guarded || selected == Blend;
-    const bool wantBlend = selected == Blend || (cells && paired);
+    const bool cells = selected == Guarded || selected == Blend || selected == Anchor;
+    const bool wantBlend = cells && (selected != Guarded || paired);
     std::array<Estimate, guideFits.size()> estimates;
     const auto get = [&](GuideFit mode) -> Estimate& {
         return estimates.at(static_cast<std::size_t>(mode));
@@ -169,14 +187,20 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
         };
         if (selected == Global || paired || wantBlend) solve(Global, fitWidePhase(h, w, stack));
         if (selected == Joint || paired || wantBlend) solve(Joint, fitWidePathPhase(h, w, stack));
-        if (wantBlend) get(Blend) = blend(guides, chart, get(Global), get(Guarded), get(Joint));
+        if (wantBlend) {
+            const NaturalFrame frame(guides, chart);
+            get(Blend) = frame.place(blendGuidePatch(h, w, frame.x, frame.n, get(Global).xyz,
+                                                     get(Guarded).xyz, get(Joint).depth));
+            if (selected == Anchor)
+                get(Anchor) = frame.place(fitAnchorPhase(h, w, stack, get(Blend).depth));
+        }
     }
     const auto describe = [&](GuideFit mode, double cosine, bool comparing) {
         auto& estimate = get(mode);
         auto report = mode == Guarded
             ? joinedReport(estimate, chart, m7, options.allowSparse, cosine)
             : normalReport(chart, stack, estimate.depth, cosine);
-        if (mode == Guarded || mode == Blend) describeJoin(report, join);
+        if (mode == Guarded || mode == Blend || mode == Anchor) describeJoin(report, join);
         if (mode != Global || comparing) report.metrics["guide_fit"] = guideInfo(mode).option;
         return report;
     };
@@ -186,21 +210,23 @@ vcr::tifxyz::Surface fitPatch(Anchors guides, const Chart& chart,
         // Keep all views alive until the last contour has been rendered.
         std::vector<section::GuideView> views{{guideInfo(selected).name, saved.xyz}};
         CornerInspection review;
-        if (options.keepFits) review.otherFits.reserve(guideFits.size() - 1);
         int peak = -1;
         if (paired) {
-            for (const auto& [mode, name, option, method] : guideFits) {
-                if (mode == selected || (!cells && (mode == Guarded || mode == Blend))) continue;
+            const auto group = comparisonGroup(selected);
+            if (options.keepFits) review.otherFits.reserve(group.size() - 1);
+            for (const auto mode : group) {
+                if (mode == selected) continue;
+                const auto& info = guideInfo(mode);
                 auto& xyz = get(mode).xyz;
                 checkGuides(chart, guides, xyz);
                 const double cosine = checkFaces(chart, xyz);
                 if (options.keepFits) {
-                    auto meta = metadata(options, chart, method, describe(mode, cosine, false));
+                    auto meta = metadata(options, chart, info.method, describe(mode, cosine, false));
                     review.otherFits.emplace_back(h, w, std::move(xyz), std::vector<std::uint8_t>{},
                                                   std::move(meta));
-                    views.push_back({name, review.otherFits.back().xyz()});
+                    views.push_back({info.name, review.otherFits.back().xyz()});
                 } else {
-                    views.push_back({name, xyz});
+                    views.push_back({info.name, xyz});
                 }
             }
             peak = spread(views, w, report.metrics);

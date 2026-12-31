@@ -16,7 +16,7 @@ namespace vc::snap {
 using CornerCoordinates = std::array<std::array<double, 3>, 4>;
 using GuideCoordinates = std::array<std::array<double, 3>, 9>;
 
-enum class GuideFit { Global, Joint, Guarded, Blend };
+enum class GuideFit { Global, Joint, Guarded, Blend, Anchor };
 
 // The four vertices must be in row-major order, expressed in native XYZ
 // voxels of the supplied level-zero M7 array. A fit is always unreviewed.
@@ -34,7 +34,7 @@ struct CornerOptions {
     std::optional<nlohmann::json> corrections; // Complete set, relative to the original phase fit.
     std::vector<std::array<int, 2>> sectionAt; // Guide patch only. Zero-based interior row, column.
     GuideFit guideFit = GuideFit::Global;
-    // Global and Joint compare with each other. Guarded and Blend include all four.
+    // Global and Joint compare with each other. Cell-based fits show four estimates.
     bool compareGuides = false;
     bool keepFits = false; // Also materialize comparison meshes for later CT inspection.
 };

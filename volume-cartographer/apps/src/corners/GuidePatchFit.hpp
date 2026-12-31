@@ -19,7 +19,8 @@ inline constexpr std::array guideFits{
     GuideFitInfo{GuideFit::Global, "Global", "global", "guide-patch-phase-v1"},
     GuideFitInfo{GuideFit::Joint, "Joint", "joint", "guide-patch-joint-v1"},
     GuideFitInfo{GuideFit::Guarded, "Guarded", "guarded", "guide-patch-guarded-v1"},
-    GuideFitInfo{GuideFit::Blend, "Blend", "blend", "guide-patch-blend-v1"}};
+    GuideFitInfo{GuideFit::Blend, "Blend", "blend", "guide-patch-blend-v1"},
+    GuideFitInfo{GuideFit::Anchor, "Anchor", "anchor", "guide-patch-anchor-v1"}};
 
 inline const GuideFitInfo& guideInfo(GuideFit mode)
 {

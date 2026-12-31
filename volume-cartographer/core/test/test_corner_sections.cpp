@@ -702,6 +702,29 @@ TEST_CASE("Four-way inspection preserves the chosen guide proposal on a two-cell
     };
     const double spread = check(Blend, b, h);
     CHECK(check(Guarded, h, b) == spread);
+
+    const auto a = fit(Anchor, false);
+    CHECK(a.metadata().extra.at("method") == "guide-patch-anchor-v1");
+    CHECK(a.xyz() != b.xyz());
+    scan.options.keepFits = true;
+    const auto saved = fit(Anchor, true);
+    CHECK(saved.xyz() == a.xyz());
+    const auto& report = saved.metadata().extra.at("corner_fit");
+    CHECK(report.at("guide_fit") == "anchor");
+    CHECK(report.at("compared_guides") == Json::array({"Anchor", "Blend", "Joint", "Guarded"}));
+    CHECK(report.at("cell_join") == b.metadata().extra.at("corner_fit").at("cell_join"));
+    REQUIRE(review.otherFits.size() == 3);
+    const Surface* others[] = {&b, &j, &h};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(review.otherFits[i].xyz() == others[i]->xyz());
+        CHECK(review.otherFits[i].metadata().extra == others[i]->metadata().extra);
+    }
+    REQUIRE(review.sections.at("methods").size() == 4);
+    for (int k = 0; k < 4; ++k)
+        CHECK(review.sections.at("methods")[k].at("name") == report.at("compared_guides")[k]);
+    for (int i = 0; i < 6; ++i)
+        for (int d = 0; d < 3; ++d)
+            CHECK(a.xyz()[3 * (80 * (i / 3) * 161 + 80 * (i % 3)) + d] == grid[i][d]);
 }
 
 TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject a stale request")

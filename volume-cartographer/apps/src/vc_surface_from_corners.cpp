@@ -175,9 +175,9 @@ int main(int argc, char** argv)
         ("guide-shape", po::value(&guideShape)->multitoken(),
             "Use ROWS COLS guides (2 to 9 per axis) in row order, with 80 intervals per guide spacing")
         ("guide-fit", po::value<std::string>(),
-            "With --guide-shape select global (default), joint, guarded or blend")
+            "With --guide-shape select global (default), joint, guarded, blend or anchor")
         ("compare-guides", po::bool_switch(&options.compareGuides),
-            "Compare global and joint or all four with guarded or blend. Save the selected fit by default")
+            "Compare global and joint, or four fits with guarded, blend or anchor as primary")
         ("keep-fits", po::bool_switch(&options.keepFits),
             "Also save each alternate mesh from --compare-guides in the review")
         ("reslice", po::value(&savedFits)->multitoken(),
@@ -269,7 +269,7 @@ int main(int argc, char** argv)
             const auto it = std::find_if(fits.begin(), fits.end(), [&](const auto& entry) {
                 return mode == entry.option;
             });
-            if (it == fits.end()) throw std::invalid_argument("choose --guide-fit global, joint, guarded or blend");
+            if (it == fits.end()) throw std::invalid_argument("choose --guide-fit global, joint, guarded, blend or anchor");
             options.guideFit = it->fit;
         }
         if (options.compareGuides && (guideShape.empty() || !options.sections))

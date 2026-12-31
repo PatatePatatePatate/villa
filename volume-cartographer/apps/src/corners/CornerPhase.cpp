@@ -1,4 +1,5 @@
 #include "CornerPhase.hpp"
+#include "CornerProfiles.hpp"
 #include "PinnedGrid.hpp"
 
 #include <opencv2/core.hpp>
@@ -12,60 +13,16 @@
 namespace vc::snap {
 namespace {
 
-constexpr int kRadius = 44;
-constexpr int kDepth = 2 * kRadius + 1;
+using profile_detail::blurAxis;
+using profile_detail::kDepth;
+using profile_detail::kRadius;
+using profile_detail::smooth;
+using profile_detail::square;
+using profile_detail::validateProfiles;
+using profile_detail::validateWideProfiles;
+
 constexpr int kPad = 16;
 constexpr int kBins = kDepth + 2 * kPad;
-
-template<class T>
-T square(T x) { return x * x; }
-
-// Profiles are contiguous rows, each with kDepth entries. Each separable
-// pass uses replicated boundaries and rounds back to the input precision.
-void blurAxis(const cv::Mat1f& src, cv::Mat1f& dst, int length, int stride, double sigma)
-{
-    const int radius = static_cast<int>(4 * sigma + 0.5);
-    std::vector<double> kernel(radius + 1);
-    double norm = 0;
-    for (int d = 0; d <= radius; ++d) {
-        kernel[d] = std::exp(-0.5 * square(d / sigma));
-        norm += (d == 0 ? 1 : 2) * kernel[d];
-    }
-    for (auto& v : kernel) v /= norm;
-
-    dst.create(src.size());
-    const float* in = src[0];
-    float* out = dst[0];
-    // Replicate endpoints once per line, then process contiguous lanes
-    // of the same kernel tap without changing the order of summation.
-    std::vector<double> padded(length + 2 * radius), sum(length);
-    double* line = padded.data() + radius;
-    for (int base = 0; base < src.rows * src.cols; base += length * stride) {
-        for (int lane = 0; lane < stride; ++lane) {
-            for (int i = 0; i < length; ++i)
-                line[i] = in[base + lane + i * stride];
-            std::fill_n(line - radius, radius, line[0]);
-            std::fill_n(line + length, radius, line[length - 1]);
-            for (int i = 0; i < length; ++i)
-                sum[i] = kernel[0] * line[i];
-            for (int d = 1; d <= radius; ++d)
-                for (int i = 0; i < length; ++i)
-                    sum[i] += kernel[d] * (line[i - d] + line[i + d]);
-            for (int i = 0; i < length; ++i)
-                out[base + lane + i * stride] = static_cast<float>(sum[i]);
-        }
-    }
-}
-
-cv::Mat1f smooth(const cv::Mat1f& src, int rows, int cols, double lateral, double depth)
-{
-    cv::Mat1f a, b;
-    blurAxis(src, a, rows, cols * kDepth, lateral);
-    blurAxis(a, b, cols, kDepth, lateral);
-    if (depth == 0) return b;
-    blurAxis(b, a, kDepth, 1, depth);
-    return a;
-}
 
 struct Signal {
     cv::Mat2f value;
@@ -455,15 +412,6 @@ void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std
     }
 }
 
-void validateProfiles(std::span<const float> profiles)
-{
-    if (std::any_of(profiles.begin(), profiles.end(), [](float v) { return !(v >= 0 && v <= 1); }))
-        throw std::invalid_argument("Expected finite prediction scores in [0,1]");
-    const auto [low, high] = std::minmax_element(profiles.begin(), profiles.end());
-    if (*low == *high)
-        throw std::invalid_argument("Constant prediction field");
-}
-
 // All charts share one coarse-to-fine schedule and three robust updates per
 // band. The provider returns edges in vertical then horizontal row-major order.
 template<class Solver, class Prepare>
@@ -510,14 +458,6 @@ std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles,
     auto h = fitBands(rows, cols, ridge, freeFit, ridgeFit, prepare);
     if (withPaths) reconcilePaths<Side>(rows, input, edges, h);
     return h;
-}
-
-void validateWideProfiles(int rows, int cols, std::span<const float> profiles)
-{
-    const auto valid = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
-    if (!valid(rows) || !valid(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
-        throw std::invalid_argument("Expected 81..641 samples per axis in steps of 80, with 89 depths");
-    validateProfiles(profiles);
 }
 
 constexpr int kPitch = 80;
