@@ -28,21 +28,21 @@ void requireOutside(const fs::path& input, const fs::path& dest)
         throw std::invalid_argument("keep the output outside each input array");
 }
 
-void saveInspection(fs::path folder, const vc::snap::CornerInspection& review,
+void saveInspection(const fs::path& folder, const vc::snap::CornerInspection& review,
                     vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
 {
     // Keep absolute coordinates and point IDs in tifxyz only. The profile
     // samples still contain private scan material.
     const auto& fit = surface.metadata().extra.at("corner_fit");
     nlohmann::json result = {
-        {"format", "vc-corner-review-v1"}, {"rows", fit.at("rows")}, {"cols", fit.at("cols")},
+        {"format", fit.contains("guide_grid") ? "vc-guide-review-v1" : "vc-corner-review-v1"},
+        {"rows", fit.at("rows")}, {"cols", fit.at("cols")},
         {"review_priority", fit.at("review_priority")},
         {"weak_support_cell", fit.at("weak_support_cell")},
         {"flags", fit.at("flags")}, {"offsets", review.offsets}, {"m7_u8", review.m7}};
     if (!review.ct.empty()) result["ct_u8"] = review.ct;
     // Publish the review and the exact surface together. Neither is visible
     // under the requested name until both are complete.
-    if (!folder.has_filename()) folder = folder.parent_path();
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto stage = folder.parent_path() / (".vc_corner_review_" + std::to_string(stamp));
     if (!fs::create_directory(stage)) throw std::runtime_error("cannot stage the local review");
@@ -65,14 +65,16 @@ int main(int argc, char** argv)
     std::string input, m7, ct, output, review;
     std::vector<std::string> selected;
     vc::snap::CornerOptions options;
-    bool dryRun = false;
+    bool dryRun = false, guideGrid = false;
     po::options_description help(
-        "Propose one unreviewed surface from four ordered VC3D points on the same sheet");
+        "Propose one unreviewed surface from ordered VC3D points on the same sheet");
     help.add_options()
         ("help,h", "Show this help")
         ("points,p", po::value(&input)->required(), "VC3D v1 point collection JSON")
         ("ids", po::value(&selected)->multitoken()->required(),
             "Top left, top right, bottom left, bottom right. Use IDs or collection/ID pairs")
+        ("guide-grid", po::bool_switch(&guideGrid),
+            "Use nine IDs in 3 by 3 row order for one 161 by 161 surface instead of four corners")
         ("volume-uuid", po::value(&options.volumeUuid)->required(), "Target catalog volume ID")
         ("source-scale", po::value<double>(), "Scale of exported XYZ relative to volume XYZ if missing in JSON")
         ("m7", po::value(&m7)->required(), "Local registered uint8 ZYX M7 store root (level zero)")
@@ -91,14 +93,20 @@ int main(int argc, char** argv)
             return 0;
         }
         po::notify(args);
-        if (selected.size() != 4) throw std::invalid_argument("specify four ordered --ids");
+        if (guideGrid && selected.size() != 9) throw std::invalid_argument("specify nine ordered --ids with --guide-grid");
+        if (!guideGrid && selected.size() != 4) throw std::invalid_argument("specify four ordered --ids");
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
         if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
             throw std::invalid_argument("supply a distinct CT directory with --review only");
+        fs::path target = review.empty() ? output : review;
         if (!dryRun) {
-            const fs::path target = review.empty() ? output : review;
+            // The writer creates the parent directory before publication.
+            // A trailing slash would make the destination its own parent.
+            if (!target.has_filename()) target = target.parent_path();
+            if (!target.has_filename() || target.filename() == "." || target.filename() == "..")
+                throw std::invalid_argument("choose a new output directory name");
             if (fs::exists(fs::symlink_status(target))) throw std::invalid_argument("output already exists");
             const auto dest = fs::weakly_canonical(fs::absolute(target));
             requireOutside(m7, dest);
@@ -108,21 +116,32 @@ int main(int argc, char** argv)
         if (args.count("source-scale")) scale = args.at("source-scale").as<double>();
         if (args.count("rows")) options.rows = args.at("rows").as<int>();
         if (args.count("cols")) options.cols = args.at("cols").as<int>();
-        std::array<std::string, 4> ids;
-        std::copy(selected.begin(), selected.end(), ids.begin());
-        const auto corners = vc::snap::loadCornerPoints(input, ids, options.volumeUuid, scale);
         vcr::cache::ProcessCacheSettings cache;
         cache.memoryBytes = 256u << 20;
         vcr::cache::configureProcessCaches(cache);
-        const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid);
-        const auto scan = ct.empty() ? vc::snap::CornerVolume{}
-                                      : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume);
         vc::snap::CornerInspection profile;
-        auto surface = vc::snap::surfaceFromCorners(corners, *volume.array, options,
-                                                    review.empty() ? nullptr : &profile, scan.array.get());
+        const auto fit = [&](const auto& anchors, auto solve) {
+            const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid);
+            const auto scan = ct.empty() ? vc::snap::CornerVolume{}
+                                         : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume);
+            auto result = solve(anchors, *volume.array, options, review.empty() ? nullptr : &profile, scan.array.get());
+            result.metadata().extra["corner_fit"]["anchors_xyz_level0"] = anchors;
+            return result;
+        };
+        auto surface = [&] {
+            if (guideGrid) {
+                std::array<std::string, 9> ids;
+                std::copy(selected.begin(), selected.end(), ids.begin());
+                return fit(vc::snap::loadGuidePoints(input, ids, options.volumeUuid, scale),
+                           vc::snap::surfaceFromGuides);
+            }
+            std::array<std::string, 4> ids;
+            std::copy(selected.begin(), selected.end(), ids.begin());
+            return fit(vc::snap::loadCornerPoints(input, ids, options.volumeUuid, scale),
+                       vc::snap::surfaceFromCorners);
+        }();
         auto& meta = surface.metadata().extra;
-        meta["corner_fit"]["point_ids"] = ids;
-        meta["corner_fit"]["anchors_xyz_level0"] = corners;
+        meta["corner_fit"]["point_ids"] = selected;
         if (scale) meta["corner_fit"]["source_scale"] = *scale;
         if (!dryRun) {
             // At most 181 x 181. A contiguous strip keeps even the smallest
@@ -132,9 +151,9 @@ int main(int argc, char** argv)
             settings.compression = "none";
             settings.workers = 1;
             if (review.empty()) {
-                vcr::tifxyz::write(output, surface, settings);
+                vcr::tifxyz::write(target, surface, settings);
             } else {
-                saveInspection(review, profile, surface, settings);
+                saveInspection(target, profile, surface, settings);
                 std::cerr << "Keep the local review profiles private.\n";
             }
             std::cerr << "Saved surface UUID " << surface.metadata().uuid << '\n';

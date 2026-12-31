@@ -15,7 +15,6 @@ constexpr int kRadius = 44;
 constexpr int kDepth = 2 * kRadius + 1;
 constexpr int kPad = 16;
 constexpr int kBins = kDepth + 2 * kPad;
-constexpr double kRidge = 0.002;
 
 template<class T>
 T square(T x) { return x * x; }
@@ -180,13 +179,15 @@ cv::Mat1d cosineBasis(int n)
     return basis;
 }
 
-// Solve (L + 1.5 L^2 + screen I) h = rhs with four hard height locks.
+// Solve (L + bend L^2 + screen I) h = rhs with a regular grid of locks.
 // L is the grid Neumann Laplacian. The Schur correction enforces the locks
 // and includes a constant mode when the unscreened operator is singular.
+template<int Side>
 class PinnedFit {
+    static constexpr int pinCount = Side * Side;
     cv::Mat1d vertical_, horizontal_, inverse_, correction_;
-    std::array<cv::Mat1d, 4> responses_;
-    std::array<int, 4> corners_;
+    std::array<cv::Mat1d, pinCount> responses_;
+    std::array<int, pinCount> pins_;
     double screen_;
 
     cv::Mat1d apply(const cv::Mat1d& rhs) const
@@ -197,27 +198,30 @@ class PinnedFit {
     }
 
 public:
-    PinnedFit(int rows, int cols, double screen)
-        : vertical_(cosineBasis(rows)), horizontal_(cosineBasis(cols)), inverse_(rows, cols),
-          corners_{0, cols - 1, (rows - 1) * cols, rows * cols - 1}, screen_(screen)
+    PinnedFit(int rows, int cols, double bend, double screen)
+        : vertical_(cosineBasis(rows)), horizontal_(cosineBasis(cols)), inverse_(rows, cols), screen_(screen)
     {
+        for (int r = 0; r < Side; ++r)
+            for (int c = 0; c < Side; ++c)
+                pins_[r * Side + c] = (r * (rows - 1) / (Side - 1)) * cols + c * (cols - 1) / (Side - 1);
+
         auto eigen = [](int i, int n) { return 4 * square(std::sin(std::numbers::pi * i / (2 * n))); };
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
                 const double l = eigen(r, rows) + eigen(c, cols);
-                const double denominator = l + 1.5 * l * l + screen;
+                const double denominator = l + bend * l * l + screen;
                 inverse_(r, c) = denominator == 0 ? 0 : 1 / denominator;
             }
         }
-        const int size = screen == 0 ? 5 : 4;
+        const int size = pinCount + (screen == 0);
         cv::Mat1d system(size, size, 0.);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < pinCount; ++i) {
             cv::Mat1d impulse(rows, cols, 0.);
-            impulse(corners_[i]) = 1;
+            impulse(pins_[i]) = 1;
             responses_[i] = apply(impulse);
-            for (int j = 0; j < 4; ++j)
-                system(j, i) = responses_[i](corners_[j]);
-            if (screen == 0) system(4, i) = system(i, 4) = 1;
+            for (int j = 0; j < pinCount; ++j)
+                system(j, i) = responses_[i](pins_[j]);
+            if (screen == 0) system(pinCount, i) = system(i, pinCount) = 1;
         }
         if (!cv::invert(system, correction_))
             throw std::runtime_error("Singular corner constraint system");
@@ -244,16 +248,22 @@ public:
 
         const auto base = apply(rhs);
         cv::Mat1d values(correction_.rows, 1);
-        for (int i = 0; i < 4; ++i) values(i) = -base(corners_[i]);
-        if (screen_ == 0) values(4) = -cv::sum(rhs)[0];
+        for (int i = 0; i < pinCount; ++i) values(i) = -base(pins_[i]);
+        if (screen_ == 0) values(pinCount) = -cv::sum(rhs)[0];
         const cv::Mat1d coeff = correction_ * values;
         std::vector<float> out(base.total());
         for (int p = 0; p < base.rows * base.cols; ++p) {
-            double value = base(p) + (screen_ == 0 ? coeff(4) : 0.);
-            for (int i = 0; i < 4; ++i) value += coeff(i) * responses_[i](p);
+            double value = base(p) + (screen_ == 0 ? coeff(pinCount) : 0.);
+            for (int i = 0; i < pinCount; ++i) value += coeff(i) * responses_[i](p);
             out[p] = static_cast<float>(value);
         }
-        for (int i : corners_) out[i] = 0;
+        for (int i : pins_) {
+            if constexpr (Side == 3) {
+                if (!(std::abs(out[i]) <= 1e-6f))
+                    throw std::runtime_error("Guide constraint residual exceeds tolerance");
+            }
+            out[i] = 0;
+        }
         return out;
     }
 };
@@ -289,9 +299,8 @@ float nearbyRidge(const float* signal, float height)
     return height + std::clamp(static_cast<float>(weighted / (mass + 0.1)), -2.f, 2.f);
 }
 
-} // namespace
-
-std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> profiles)
+template<int Side>
+std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles, double bend, double ridge)
 {
     if (rows < 21 || rows > 181 || cols < 21 || cols > 181 ||
         profiles.size() != static_cast<std::size_t>(rows * cols * kDepth))
@@ -306,7 +315,7 @@ std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> pro
     std::copy(profiles.begin(), profiles.end(), input[0]);
     auto edges = measureEdges(analyticSignal(input, rows, cols), rows, cols);
     const auto ridges = smooth(input, rows, cols, 0.55, 1.);
-    const PinnedFit freeFit(rows, cols, 0.), ridgeFit(rows, cols, kRidge);
+    const PinnedFit<Side> freeFit(rows, cols, bend, 0.), ridgeFit(rows, cols, bend, ridge);
     std::vector<float> h(rows * cols), target(h.size());
     for (float width : {18.f, 11.f, 7.f, 5.2f, 3.8f, 3.5f}) {
         for (auto& edge : edges) selectBand(edge, h, width);
@@ -322,6 +331,20 @@ std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> pro
         }
     }
     return h;
+}
+
+} // namespace
+
+std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> profiles)
+{
+    return fitPhase<2>(rows, cols, profiles, 1.5, 0.002);
+}
+
+std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> profiles)
+{
+    if (rows != 161 || cols != 161)
+        throw std::invalid_argument("Expected a 161 by 161 grid for nine guides");
+    return fitPhase<3>(rows, cols, profiles, 4.5, 0.0005);
 }
 
 } // namespace vc::snap

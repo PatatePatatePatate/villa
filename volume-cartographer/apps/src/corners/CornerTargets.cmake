@@ -1,0 +1,28 @@
+# Shared by Volume Cartographer and the stand-alone command build.
+include_guard(GLOBAL)
+
+function(vc_add_corner_app)
+    set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    add_executable(vc_surface_from_corners
+        "${src}/../vc_surface_from_corners.cpp" "${src}/CornerPoints.cpp"
+        "${src}/CornerPhase.cpp" "${src}/CornerSurface.cpp")
+    target_link_libraries(vc_surface_from_corners PRIVATE
+        vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core Boost::program_options)
+endfunction()
+
+function(vc_add_corner_tests)
+    set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    set(tests "${src}/../../../core/test")
+    vc_add_test(NAME test_corner_points
+        SOURCES "${tests}/test_corner_points.cpp" "${src}/CornerPoints.cpp"
+        INCLUDES "${src}"
+        LIBS doctest::doctest vc_object_store::vc_geometry)
+    vc_add_test(NAME test_corner_phase
+        SOURCES "${tests}/test_corner_phase.cpp" "${src}/CornerPhase.cpp"
+        INCLUDES "${src}"
+        LIBS doctest::doctest opencv_core)
+    vc_add_test(NAME test_corner_surface
+        SOURCES "${tests}/test_corner_surface.cpp" "${src}/CornerSurface.cpp" "${src}/CornerPhase.cpp"
+        INCLUDES "${src}"
+        LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
+endfunction()

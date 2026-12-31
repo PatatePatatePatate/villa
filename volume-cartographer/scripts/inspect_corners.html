@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-mROtPD86Oj6aBcSPY6v+brmYYNhOscEznqhuA5yP38c=' 'sha256-KWQH7GfTqUaEukD9vsNvRllcwku8/vz0aPpae00riJw='; style-src 'sha256-FvMHhAr6C3wwl4qBYP2hYKBpOfpLCOhrd7bADMPvAkU='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Sheet inspector · Four-corner review</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jhoJfecSLDTx0vqwnbt2a5CgbSwrlkRFhqR2jj3+SW4=' 'sha256-s0lXoG1iMTR6jHFERydulWtlYvPei8U11undFWspzoc='; style-src 'sha256-jgZwqVNl+XmTrUhFB7DQEC8TPGjbBLsj1xqSKh34xWQ='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Sheet inspector · Four corners or nine guides</title>
 <style>
 :root {
   --bg: #f3f5f3;
@@ -127,6 +127,7 @@ code { font: 12px var(--mono) }
   font-size: 12px; font-weight: 650; border-radius: 5px;
 }
 #source-tag.synthetic { background: #e7e4f9; color: #534390 }
+#layout { color: var(--accent); font-size: 13px; font-weight: 650 }
 #dimensions { font-size: 14px; font-weight: 560 }
 #flag-count { color: var(--secondary); font-size: 13px }
 #flag-count.has-flags { color: #853400; font-weight: 650 }
@@ -314,7 +315,7 @@ summary { font-weight: 600; width: fit-content }
       <path d="M3 15V6h9M24 6h9v9M33 21v9h-9M12 30H3v-9"/>
       <path d="M6 22Q14 9 21 17T30 15M6 27Q14 14 21 22T30 20"/>
     </svg>
-    <div><p class="eyebrow">Four-corner review</p><h1>Sheet inspector</h1></div>
+    <div><p class="eyebrow">Surface review</p><h1>Sheet inspector</h1></div>
   </div>
   <div id="local-tag" class="row local">
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -372,13 +373,16 @@ summary { font-weight: 600; width: fit-content }
         </svg>Open JSON
       </button>
     </div>
-    <p class="small"><code>vc-corner-review-v1</code> · Up to 128 files · 32 MiB each · 512 MiB total</p>
+    <p class="small">Four corners · <code>vc-corner-review-v1</code><br>
+      Nine guides · <code>vc-guide-review-v1</code> · 161 × 161 grid</p>
+    <p class="small">Up to 128 files · 32 MiB each · 512 MiB total</p>
   </div>
   <p class="privacy">The viewer reads files locally in memory and never uploads or saves them.</p>
 </section>
 <section id="workspace" aria-label="Review workspace" hidden tabindex="-1">
   <div class="file-line row">
     <span id="source-tag"></span>
+    <span id="layout"></span>
     <span id="dimensions"></span>
     <span id="flag-count"></span>
     <span id="identity" hidden></span>
@@ -403,7 +407,7 @@ summary { font-weight: 600; width: fit-content }
         <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 9Q11 -1 21 6" fill="none" stroke="#007464" stroke-linecap="round" stroke-width="2.5"/></svg>Fitted curve
       </label>
       <label class="toggle"><input id="show-plane" type="checkbox" checked>
-        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 6H21" stroke="#956115" stroke-width="2" stroke-dasharray="6 3"/></svg>Starting plane
+        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 6H21" stroke="#956115" stroke-width="2" stroke-dasharray="6 3"/></svg>Zero offset
       </label>
     </div>
   </div>
@@ -445,7 +449,7 @@ summary { font-weight: 600; width: fit-content }
           <button type="button" id="weak" title="Lowest local M7 support on a 7 by 7 sample grid. Verify against CT." hidden>Show weak area</button>
         </fieldset>
         <section id="stats">
-          <div class="row spread"><h3>At the selected point</h3><span id="pin-label" hidden>Fixed corner</span></div>
+          <div class="row spread"><h3>At the selected point</h3><span id="pin-label" hidden></span></div>
           <dl>
             <div><dt>Offset</dt><dd><output id="offset"></output><span> vx</span></dd></div>
             <div><dt>M7 at fit</dt><dd id="m7-value"></dd></div>
@@ -463,17 +467,17 @@ summary { font-weight: 600; width: fit-content }
       <figure class="section" id="col-section"></figure>
     </div>
   </div>
-  <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. Gold dots mark the four fixed corners.</p>
+  <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. <span id="pin-help"></span></p>
   <p class="sr" id="live" aria-live="polite" aria-atomic="true"></p>
   <details id="guide">
     <summary>Reading the profiles and handling local data</summary>
     <ul>
       <li>Rows and columns start at 1. Rows increase downward on the overview. The upper slice runs left to right across columns. The lower slice follows increasing rows. Horizontal distances follow grid indices. The aspect ratio is for display only.</li>
-      <li>Each profile has 89 samples, from −44 to +44 voxels along its local normal. Positive offsets point upward in both slices. The starting plane is the zero-offset line of the four-corner scaffold.</li>
+      <li>Each profile has 89 samples, from −44 to +44 voxels along its local normal. Positive offsets point upward in both slices. The dashed zero line follows the initial surface through the fixed points.</li>
       <li>M7 values are surface prediction scores on a 0–1 scale. A bright band alone cannot establish sheet identity. Check the continuity of the fitted curve and its neighboring bands in both directions.</li>
       <li id="ct-help">CT uses a separate 8-bit display window for each patch. Compare structures within a patch. Brightness can differ across patches.</li>
       <li>At-fit values interpolate the two neighboring depth samples. The overview rescales its offset colors to the largest absolute displacement, rounded up to a whole voxel. Colors describe displacement only.</li>
-      <li>Priority ranks patches for review within comparable grids. Use the same scan and sampling setup. Mixed grid sizes keep input order. Use the up and down arrows on a queue entry to move between readable files.</li>
+      <li>Priority ranks patches for review within comparable grids. Use the same scan and sampling setup. Mixed grid sizes or different guide layouts keep input order. Use the up and down arrows on a queue entry to move between readable files.</li>
       <li id="weak-help" hidden>Show weak area jumps to the lowest mean M7 support among 49 candidate centers. Each mean uses a neighborhood up to 11 × 11 points, before rounding to display values. Check the original CT there.</li>
       <li>This is a visual review aid. It cannot certify a fit or edit your file. Drop a new export to replace this view. Clear or close the page to release the selected data. The viewer does not upload data or use browser storage.</li>
     </ul>
@@ -509,6 +513,9 @@ summary { font-weight: 600; width: fit-content }
 const DEPTH = 89;
 const ZERO = 44;
 const FILE_LIMIT = 32 * 1024 * 1024;
+const CORNER_FORMAT = 'vc-corner-review-v1';
+const GUIDE_FORMAT = 'vc-guide-review-v1';
+const GUIDE_AXIS = [0, 80, 160];
 const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags',
                         'surface_uuid','review_priority','weak_support_cell']);
 
@@ -531,9 +538,10 @@ function decodeBytes(source, n, channel) {
 
 function readReview(raw) {
   requireReview(raw && typeof raw === 'object' && !Array.isArray(raw) &&
-    raw.format === 'vc-corner-review-v1', 'Choose a vc-corner-review-v1 export.');
+    (raw.format === CORNER_FORMAT || raw.format === GUIDE_FORMAT),
+    'Choose a vc-corner-review-v1 or vc-guide-review-v1 export.');
   requireReview(Object.keys(raw).every(key => FIELDS.has(key)), 'Unexpected fields in this review export.');
-  const {rows, cols, offsets, flags, surface_uuid:uuid, review_priority:priority, weak_support_cell:weak} = raw;
+  const {format, rows, cols, offsets, flags, surface_uuid:uuid, review_priority:priority, weak_support_cell:weak} = raw;
   requireReview(uuid === undefined || (typeof uuid === 'string' && uuid.length <= 128 &&
     uuid.trim().length && !/[\ud800-\udfff]/u.test(uuid) && new TextEncoder().encode(uuid).length <= 128),
     'Surface UUID must be nonempty text up to 128 UTF-8 bytes.');
@@ -541,6 +549,8 @@ function readReview(raw) {
     'Review priority must be a finite nonnegative number.');
   requireReview([rows, cols].every(n => Number.isInteger(n) && n >= 21 && n <= 181),
     'Each grid dimension must be an integer from 21 to 181.');
+  requireReview(format !== GUIDE_FORMAT || (rows === 161 && cols === 161),
+    'Nine guides require a 161 × 161 grid.');
   requireReview(weak === undefined || (Array.isArray(weak) && weak.length === 2 &&
     weak.every((v,i) => Number.isInteger(v) && v >= 0 && v < (i ? cols : rows))),
     'Weak support cell must be a zero-based row and column within this grid.');
@@ -556,10 +566,14 @@ function readReview(raw) {
     extent = Math.max(extent, Math.abs(v));
   }
   const corners = [0, cols - 1, size - cols, size - 1];
-  requireReview(corners.every(p => h[p] === 0), 'The offsets at all four corners must be zero.');
+  // A 161 × 161 legacy grid still has only four constrained vertices.
+  const fixed = format === GUIDE_FORMAT
+    ? GUIDE_AXIS.flatMap(r => GUIDE_AXIS.map(c => r * cols + c)) : corners;
+  requireReview(fixed.every(p => h[p] === 0), format === GUIDE_FORMAT
+    ? 'The offsets at all nine fixed guides must be zero.' : 'The offsets at all four corners must be zero.');
   const m7 = decodeBytes(raw.m7_u8, size * DEPTH, 'M7');
   const ct = Object.hasOwn(raw, 'ct_u8') ? decodeBytes(raw.ct_u8, size * DEPTH, 'CT') : null;
-  return {rows, cols, h, flags, corners, m7, ct, extent:Math.ceil(extent), uuid, priority, weak};
+  return {format, rows, cols, h, flags, corners, fixed, m7, ct, extent:Math.ceil(extent), uuid, priority, weak};
 }
 
 // In each row-major profile, slot 0 is −44 and slot 88 is +44.
@@ -686,12 +700,12 @@ function paintMapCursor() {
   setPath(mapSvg.querySelector('.cross'),path);
   setPoint(el('point'),px,py);
   setPoint(el('point-ring'),px,py);
-  while (pins.childElementCount < 4) {
+  while (pins.childElementCount < model.fixed.length) {
     const dot = document.createElementNS(mapSvg.namespaceURI, 'circle');
     dot.setAttribute('r',3.3);
     pins.appendChild(dot);
   }
-  model.corners.forEach((p,i) => setPoint(pins.children[i], x(p % model.cols), y(Math.floor(p/model.cols))));
+  model.fixed.forEach((p,i) => setPoint(pins.children[i], x(p % model.cols), y(Math.floor(p/model.cols))));
 }
 
 function paintSection(section) {
@@ -762,12 +776,14 @@ function selectPoint(r, c) {
   const offset = signed(model.h[p]);
   const m7 = (atFit(model.m7, model.h, p) / 255).toFixed(3);
   const ct = model.ct ? atFit(model.ct, model.h, p).toFixed(1) : '';
-  el('pin-label').hidden = !model.corners.includes(p);
+  const fixed = model.fixed.includes(p);
+  el('pin-label').hidden = !fixed;
   el('offset').textContent = offset;
   el('m7-value').textContent = m7;
   el('ct-value').textContent = ct;
   el('live').textContent = 'Row '+(row+1)+', column '+(col+1)+', offset '+offset+
-    ' voxels. M7 score '+m7+(model.ct ? ', CT intensity '+ct : '')+'.';
+    ' voxels. M7 score '+m7+(model.ct ? ', CT intensity '+ct : '')+'.'+
+    (fixed ? ' '+el('pin-label').textContent+'.' : '');
   schedulePaint();
 }
 
@@ -842,7 +858,7 @@ function disposeData() {
     }
   }
   pins.replaceChildren();
-  for (const key of ['source-tag','dimensions','identity','map-rows','map-cols','live','offset','m7-value',
+  for (const key of ['source-tag','layout','pin-label','pin-help','dimensions','identity','map-rows','map-cols','live','offset','m7-value',
                      'ct-value','flag-count','flag-page','flag-heading','low','high','map-caption'])
     el(key).textContent = '';
   el('flag-list').replaceChildren();
@@ -851,7 +867,12 @@ function disposeData() {
     field.removeAttribute('max');
   }
   el('chooser').value = '';
+  el('pin-label').hidden = true;
   el('weak').hidden = el('weak-help').hidden = true;
+}
+
+function layoutLabel(format) {
+  return format === GUIDE_FORMAT ? 'Nine guides' : 'Four corners';
 }
 
 function openReview(next, isExample, focus=false) {
@@ -866,6 +887,12 @@ function openReview(next, isExample, focus=false) {
   el('local-tag').hidden = true;
   el('source-tag').textContent = isExample ? 'Synthetic example' : 'Local export';
   el('source-tag').classList.toggle('synthetic', isExample);
+  const nine = model.format === GUIDE_FORMAT;
+  el('layout').textContent = layoutLabel(model.format) + (nine ? ' · 3 × 3' : '');
+  el('pin-label').textContent = nine ? 'Fixed guide' : 'Fixed corner';
+  el('pin-help').textContent = nine
+    ? 'Gold dots mark the nine fixed guides at the intersections of rows and columns 1, 81 and 161.'
+    : 'Gold dots mark the four fixed corners.';
   el('dimensions').textContent = rows + ' rows × ' + cols + ' columns';
   el('identity').hidden = model.uuid === undefined && model.priority === undefined;
   el('identity').textContent = el('identity').hidden ? '' : uuidLabel(model)+' · '+scoreLabel(model);
@@ -960,10 +987,10 @@ function scoreLabel({priority}, compact=false) {
 }
 
 // Keep file handles and metadata only. The compact flag label is not an identity check.
-function summary({rows, cols, uuid, priority, flags, weak, ct}) {
+function summary({format, rows, cols, uuid, priority, flags, weak, ct}) {
   const first = flags.slice(0,3).map(flag => shortText(flag,64) || '(Blank flag)');
   const label = flags.length+' flag'+(flags.length === 1 ? '' : 's');
-  return {grid:rows+'×'+cols, uuid, priority, flags:[label,...first].join(' · '),
+  return {format, grid:rows+'×'+cols, uuid, priority, flags:[label,...first].join(' · '),
           metadata:JSON.stringify([weak, Boolean(ct), flags])};
 }
 
@@ -1006,7 +1033,7 @@ function showQueue() {
     button.type = 'button';
     const name = 'File '+(item.index+1)+' · '+shortText(item.file.name,64);
     const labels = item.error ? [name, 'Invalid · '+item.error] :
-      [name+' · '+item.grid, uuidLabel(item), scoreLabel(item,true), item.flags];
+      [name+' · '+item.grid+' · '+layoutLabel(item.format), uuidLabel(item), scoreLabel(item,true), item.flags];
     for (const text of labels) {
       const field = document.createElement('bdi');
       field.textContent = text;
@@ -1085,9 +1112,16 @@ async function openFiles(files) {
     }
     if (ticket !== generation) return;
   }
-  const grids = new Set(entries.filter(item => !item.error).map(item => item.grid));
-  let order = grids.size > 1 ? 'Mixed grid sizes · Priority sorting off · Input order' : 'Input order';
-  if (grids.size === 1 && entries.some(item => item.priority !== undefined)) {
+  const valid = entries.filter(item => !item.error);
+  const grids = new Set(valid.map(item => item.grid));
+  const formats = new Set(valid.map(item => item.format));
+  let order = 'Input order';
+  if (formats.size > 1 || grids.size > 1) {
+    const reasons = [];
+    if (grids.size > 1) reasons.push('Mixed grid sizes');
+    if (formats.size > 1) reasons.push('Mixed guide layouts');
+    order = reasons.join(' · ')+' · Priority sorting off · Input order';
+  } else if (valid.some(item => item.priority !== undefined)) {
     entries.sort(compareEntries);
     order = 'Highest priority first';
   }

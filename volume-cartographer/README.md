@@ -229,9 +229,9 @@ ninja -C build test_manual_add_extend vc_extend_edge
 QT_QPA_PLATFORM=offscreen build/bin/test_manual_add_extend
 ```
 
-### Surface from four points
+### Surface from four or nine points
 
-Use [`vc_surface_from_corners`](docs/surface-from-corners.md) to turn four ordered VC3D points on one layer and a local level-zero M7 volume into an unreviewed tifxyz patch. The command can preview the fit without writing files.
+Use [`vc_surface_from_corners`](docs/surface-from-corners.md) with four ordered VC3D points or a three-by-three grid on one layer and a local level-zero M7 volume. The command can preview a fit or write an unreviewed tifxyz patch. A standalone CPU build is available without the desktop.
 
 ### Basic introduction to VC3D 
 The document below is a basic introduction to the ui and keybindings available in VC3D, more detailed documentation is available in the [segmentation tutorial](https://scrollprize.org/segmentation) on the scrollprize website.

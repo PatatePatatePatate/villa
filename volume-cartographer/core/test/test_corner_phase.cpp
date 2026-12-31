@@ -92,4 +92,57 @@ TEST_CASE("corner phase accepts the supported limits and preserves a centered pl
     CHECK(std::all_of(plane.begin(), plane.end(), [](float v) { return std::abs(v) < 0.00001f; }));
 }
 
+TEST_CASE("guide phase fixes nine samples and leaves the internal row and column free between them")
+{
+    constexpr int side = 161;
+    std::vector<float> profiles(side * side * depth);
+    const auto bell = [](double z) { return std::exp(-0.5 * z * z); };
+    for (int r = 0; r < side; ++r) {
+        const double y = std::numbers::pi * r / (side - 1);
+        for (int c = 0; c < side; ++c) {
+            const double x = std::numbers::pi * c / (side - 1);
+            // The strongest ridge deliberately misses some of the guides.
+            const double h = 7.5 * std::sin(2 * x) * std::cos(y)
+                - 3.4 * std::sin(2 * y) * (0.5 + x / std::numbers::pi)
+                + 2.5 * std::sin(x) * std::sin(y) + 1.2 * std::sin(y);
+            for (int d = 0; d < depth; ++d) {
+                const double z = d - 44 - h;
+                const double score = 0.82 * bell(z / 2.5) + 0.4 * bell((z - 13) / 2.8) + 0.32 * bell((z + 17) / 2.4);
+                profiles[(r * side + c) * depth + d] = static_cast<float>(score);
+            }
+        }
+    }
+
+    const auto h = vc::snap::fitGuidePhase(side, side, profiles);
+    REQUIRE(h.size() == side * side);
+    for (int r : {0, 80, 160})
+        for (int c : {0, 80, 160})
+            CHECK(h[r * side + c] == 0.f);
+    CHECK(std::all_of(h.begin(), h.end(), [](float v) { return std::abs(v) <= 42.f; }));
+
+    // Independent Python joint fit, bend 4.5 and late ridge weight 0.0005.
+    CHECK(std::abs(h[80 * side + 40] - 1.9660765f) < 0.001f);
+    CHECK(std::abs(h[40 * side + 80] + 1.5595177f) < 0.001f);
+    CHECK(std::abs(h[30 * side + 46] - 4.6911149f) < 0.001f);
+    CHECK(std::abs(h[118 * side + 124] - 10.5177383f) < 0.001f);
+    CHECK(std::abs(h[40] - 6.8867884f) < 0.001f);
+}
+
+TEST_CASE("guide phase requires a varying 161 by 161 grid of finite scores")
+{
+    using std::invalid_argument;
+    using vc::snap::fitGuidePhase;
+    std::vector<float> profiles(161 * 161 * depth, 0.5f);
+    CHECK_THROWS_AS((void)fitGuidePhase(161, 161, profiles), invalid_argument);
+    profiles.front() = 0.f;
+    const auto shortGrid = std::span(profiles).first(160 * 161 * depth);
+    CHECK_THROWS_AS((void)fitGuidePhase(160, 161, shortGrid), invalid_argument);
+    CHECK_THROWS_AS((void)fitGuidePhase(161, 160, shortGrid), invalid_argument);
+    CHECK_THROWS_AS((void)fitGuidePhase(161, 161, std::span(profiles).subspan(1)), invalid_argument);
+    for (float v : {-0.001f, 1.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        profiles.back() = v;
+        CHECK_THROWS_AS((void)fitGuidePhase(161, 161, profiles), invalid_argument);
+    }
+}
+
 } // namespace

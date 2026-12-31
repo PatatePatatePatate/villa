@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "CornerSurface.hpp"
+#include "CornerGrid.hpp"
 #include "CornerReview.hpp"
 #include "support/TempDir.hpp"
 
@@ -259,4 +260,119 @@ TEST_CASE("Use the store root, correct axes and the matching volume")
     CHECK_THROWS_AS(f.open(), std::invalid_argument);
     vcr::zarr::writeAttributes(f.root / "0", {{"_ARRAY_DIMENSIONS", {"z", "y", "x"}}});
     REQUIRE(f.open() != nullptr);
+}
+
+TEST_CASE("Only compatible level-zero volume declarations can coexist")
+{
+    Fixture f;
+    const auto array = f.root / "0";
+    using Json = nlohmann::json;
+    for (const auto& path : {f.root, array}) {
+        for (const auto* field : {"xyz_origin", "offset", "origin", "coordinate_binding"}) {
+            vcr::zarr::writeAttributes(path, {{field, {0, 1, 0}}});
+            CHECK_THROWS_AS(f.open(), std::invalid_argument);
+        }
+        vcr::zarr::writeAttributes(path, {{"level", 1}});
+        CHECK_THROWS_AS(f.open(), std::invalid_argument);
+        vcr::zarr::writeAttributes(path, {{"axes", {"z", "y", "x"}}, {"_ARRAY_DIMENSIONS", {"x", "y", "z"}}});
+        CHECK_THROWS_AS(f.open(), std::invalid_argument);
+        vcr::zarr::writeAttributes(path, {{"axes", {"z", "y", "x"}}, {"_ARRAY_DIMENSIONS", {"z", "y", "x"}},
+                                         {"offset", {0, 0, 0}}, {"level", 0}});
+        REQUIRE(f.open() != nullptr);
+    }
+    const auto transform = Json::array({{{"type", "scale"}, {"scale", {3.2, 3.2, 3.2}}}});
+    vcr::zarr::writeAttributes(array, {{"coordinateTransformations", transform}});
+    CHECK_THROWS_AS(f.open(), std::invalid_argument);
+}
+
+TEST_CASE("A repeated physical calibration on the first level keeps the series units")
+{
+    Fixture f;
+    using Json = nlohmann::json;
+    const auto transform = Json::array({{{"type", "scale"}, {"scale", {3.2, 3.2, 3.2}}}});
+    auto axes = Json::array();
+    for (const auto* name : {"z", "y", "x"})
+        axes.push_back({{"name", name}, {"type", "space"}, {"unit", "micrometer"}});
+    const auto sets = Json::array({{{"path", "0"}, {"coordinateTransformations", transform}}});
+    const auto scales = Json::array({{{"axes", axes}, {"datasets", sets}}});
+    vcr::zarr::writeAttributes(f.root, {{"multiscales", scales}});
+    const auto first = openCornerVolume(f.root, f.options.volumeUuid);
+    REQUIRE(first.spacingUm.has_value());
+    CHECK(first.spacingUm->at(0) == 3.2);
+    vcr::zarr::writeAttributes(f.root / "0", {{"coordinateTransformations", transform}});
+    const auto repeated = openCornerVolume(f.root, f.options.volumeUuid, &first);
+    CHECK(repeated.spacingUm == first.spacingUm);
+}
+
+TEST_CASE("A curved guide grid uses cardinal cubics across the central lines")
+{
+    GuideCoordinates points;
+    for (int j = 0; j < 9; ++j)
+        points[j] = {20.0 + 160 * (j % 3), 20.0 + 160 * (j / 3),
+                     70.0 + (j % 3 == 1 ? 32 : 0) + (j / 3 == 1 ? 8 : 0)};
+    std::vector<float> xyz(3 * 161 * 161), normals(xyz.size());
+    sampleGuideGrid(points, xyz, normals);
+    for (int j = 0; j < 9; ++j)
+        for (int a = 0; a < 3; ++a)
+            CHECK(xyz[3 * ((j / 3) * 80 * 161 + (j % 3) * 80) + a] == points[j][a]);
+    // The midpoint of the first edge receives 11/16 of its height change.
+    CHECK(xyz[3 * 40 + 2] == 92.0f);
+    CHECK(normals[3 * (80 * 161 + 80) + 2] == 1.0f);
+    CHECK(normals[3 * (80 * 161 + 79)] < 0);
+    CHECK(normals[3 * (80 * 161 + 81)] > 0);
+    CHECK_THROWS_AS(sampleGuideGrid(points, xyz, xyz), std::invalid_argument);
+    points[4] = points[7];
+    CHECK_THROWS_AS(sampleGuideGrid(points, xyz, normals), std::invalid_argument);
+}
+
+TEST_CASE("Nine guides fit one unreviewed patch with locked center and middle edges")
+{
+    vc::test::TempDir tmp{"guide_surface"};
+    const auto root = tmp.path / "m7.zarr";
+    vcr::zarr::CreateOptions cfg;
+    cfg.shape = {96, 330, 330};
+    cfg.chunks = {48, 330, 330};
+    cfg.compressor = "none";
+    {
+        auto writer = vcr::zarr::Writer::create(root / "0", cfg);
+        std::vector<std::uint8_t> data(48 * 330 * 330, 0);
+        std::fill_n(data.begin() + 46 * 330 * 330, 330 * 330, 255);
+        writer.writeChunk({0, 0, 0}, data.data(), data.size());
+        std::fill(data.begin(), data.end(), 0);
+        writer.writeChunk({1, 0, 0}, data.data(), data.size());
+    }
+    CornerOptions options;
+    options.volumeUuid = "synthetic";
+    const auto m7 = openCornerVolume(root, options.volumeUuid);
+    GuideCoordinates guides;
+    for (int j = 0; j < 9; ++j)
+        guides[j] = {4.0 + 160 * (j % 3), 4.0 + 160 * (j / 3), 46.0};
+    CornerInspection review;
+    const auto out = surfaceFromGuides(guides, *m7.array, options, &review);
+    REQUIRE(out.rows() == 161);
+    REQUIRE(out.cols() == 161);
+    const auto& meta = out.metadata().extra;
+    CHECK(meta.at("review_status") == "unreviewed");
+    CHECK(meta.at("method") == "nine-guide-phase-v1");
+    const auto& grid = meta.at("corner_fit").at("guide_grid");
+    CHECK(grid.at(0) == 3);
+    CHECK(grid.at(1) == 3);
+    REQUIRE(review.offsets.size() == 161 * 161);
+    CHECK(review.m7.size() == 89 * 161 * 161);
+    CHECK(review.ct.empty());
+    for (int j = 0; j < 9; ++j) {
+        const auto i = (j / 3) * 80 * 161 + (j % 3) * 80;
+        CHECK(review.offsets[i] == 0.0f);
+        for (int a = 0; a < 3; ++a)
+            CHECK(out.xyz()[3 * i + a] == guides[j][a]);
+    }
+
+    options.cols = 81;
+    CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);
+    options.cols.reset();
+    guides[1][0] -= 80;
+    CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);
+    guides[1][0] += 80;
+    guides[4][1] = -1;
+    CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);
 }

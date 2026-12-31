@@ -1,16 +1,37 @@
-# Follow a sheet from four VC3D points
+# Follow a sheet from four or nine VC3D points
 
 `vc_surface_from_corners` proposes a small, **unreviewed** tifxyz surface.
 It uses four ordered points on one layer and the local M7 surface prediction.
+The optional [nine-point mode](#fit-a-wider-area-from-a-three-by-three-grid)
+covers four adjoining regions in a single fit.
 It does not train a model, read ink, or modify an existing surface. Use it where
 you can identify the same sheet at the four corners and inspect the interior
 against CT. An incorrect sheet can have excellent prediction support.
 
 ## Build and test
 
-Use the usual Volume Cartographer dependencies, with the working directory
-set to `volume-cartographer`. The command uses the CPU. No GPU or model
-weights are needed once you have the M7 volume.
+Start in `volume-cartographer` in a Villa checkout with its sibling
+`vc_reader` and `vc_object_store` directories. The command uses the CPU.
+Once M7 is available, no GPU or model weights are needed.
+
+For the command and its three test targets alone, use the smaller build.
+It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
+compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
+3.37 or newer and the [native reader](../../vc_reader/README.md)
+dependencies. These include pkg-config, concurrentqueue, nlohmann_json,
+curl, zlib, Blosc, Blosc2, zstd, LZ4, TIFF, PNG and JPEG. The reader can fetch vc_delta3d
+if needed. For an offline build, supply its unpacked source with
+`-DFETCHCONTENT_SOURCE_DIR_VC_DELTA3D=/path/to/vc-delta3d-0.3.2`.
+
+```sh
+cmake -S apps/src/corners -B build-corners -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-corners
+ctest --test-dir build-corners --output-on-failure
+build-corners/bin/vc_surface_from_corners --help
+```
+
+For the full Volume Cartographer build, use the usual dependencies and
+the following targets.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -69,8 +90,11 @@ collections. Clockwise order would swap the two bottom points.
   `--source-scale 1`. Explicit arguments must agree with the metadata.
 * Only global, aligned coordinates are supported. Crops with shifted origins,
   per-point frame changes and reduced prediction arrays are unsupported.
-  An export with an unresolved `coordinate_binding` is refused. Re-export
-  in the target frame. Keep the original binding intact.
+  The command refuses any `coordinate_binding`. An object-store export
+  may preserve that field. Keep the original binding intact and use points
+  placed in the native volume frame. If both `axes` and `_ARRAY_DIMENSIONS`
+  are present, both must describe ZYX. Matching physical units on the
+  multiscale dataset and its level-zero array are supported.
   When the Zarr store has no volume ID or transform, verify its registration
   yourself. Coordinates inside the array alone cannot establish alignment.
 * Leave room for 44 voxels along both directions of every normal. By default
@@ -103,6 +127,51 @@ voxels per interval. Specify `--rows 81 --cols 81` to fix the output size
 for a suitable patch. Each side must have 21 to 181 knots, including
 endpoints, with local spacing between 1.2 and 2.8 voxels. Crossed, collapsed
 or nearly collinear inputs and local triangle reversals are rejected.
+
+## Fit a wider area from a three-by-three grid
+
+With `--guide-grid`, supply nine IDs in row order over one continuous sheet.
+Place a guide at the center, one at the midpoint of each side and one at
+each corner. Verify all nine on the same layer through successive CT slices.
+This mode creates one **161 × 161** proposal. The four-corner mode above
+remains the default.
+
+```text
+41 ─── 13 ─── 77
+│       │      │
+ 5 ─── 24 ─── 36
+│       │      │
+18 ─── 32 ─── 91
+```
+
+```sh
+build/bin/vc_surface_from_corners \
+  --points points.json --guide-grid --ids 41 13 77 5 24 36 18 32 91 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr --dry-run
+```
+
+Aim for about 160 native voxels **between adjacent guides**. Each interval
+is sampled at 80 steps. The command accepts guide separations of 100 to
+212 voxels and an absolute cosine of at most 0.65 between the coarse row
+and column edges meeting at each cell corner. Omit `--rows` and `--cols`
+or use 161 for either. The command rejects collapsed tangents, sudden
+normal reversals, unsupported input dimensions and reversed output faces.
+
+For inspection, replace `--dry-run` with `--review wide-review` and
+optionally supply `--ct /path/to/registered-ct.zarr`. The new
+`vc-guide-review-v1` packet tells the inspector to show nine fixed points.
+The center is row 81, column 81 in the browser. Inspect both middle lines
+and all four quadrants, especially where neighboring layers approach one
+another. A smooth crossing can still be on the wrong sheet. Compare at
+the center, at flagged locations and in the original XY sections in VC3D.
+
+The initial XYZ chart is the tensor product of natural cubic splines through
+the nine guides. Centered differences in the interior and one-sided edge
+differences determine its normals. A single phase fit through all nine pins
+uses bending weight 4.5 and final ridge weight 0.0005. The end result
+has the same vertex format as the four-corner mode. Its metadata records
+`method` as `nine-guide-phase-v1` and `corner_fit.guide_grid` as `[3,3]`.
 
 ## Review the proposal
 
@@ -150,10 +219,10 @@ filenames. Use **Previous** and **Next** to step through the proposals.
 The browser reads files locally and keeps only one decoded proposal for
 display. Reopening a file requires access to the original local file.
 
-For matching grid sizes the inspector shows higher priorities first. A
+For matching grid sizes and guide layouts, higher priorities appear first. A
 priority is a relative ordering for comparable patch sizes and pitches.
 There is no pass threshold. Older files without scores remain viewable.
-A mix of grid sizes keeps input order.
+A mix of grid sizes or guide layouts keeps input order.
 
 Select **Show weak area** to jump to a neighborhood where the fitted
 layer has poor M7 support. The command averages the fitted M7 values in
@@ -209,7 +278,7 @@ possible, use closer points or divide the patch. A four-corner fit does
 not enforce agreement with the boundary of an existing hole. Do not paste
 it into an existing mesh without checking every seam.
 
-## Method
+## Four-corner method
 
 The reader constructs a bilinear surface between the four points and samples
 89 M7 values along each unit normal, every voxel from −44 through +44.
@@ -220,7 +289,7 @@ of competing layers. The final passes add a small attraction to nearby
 ridges. Signed offsets stay within ±42 voxels, leaving room for interpolation
 at either end. The output is a proposal even when every numerical check passes.
 
-## Where it can help
+## Four-corner results
 
 In an offline evaluation on 80 patches from PHerc0211, PHerc0306B, PHerc0343
 and PHerc0841, 20 per scroll, the command received simulated exports containing
@@ -271,3 +340,39 @@ In that group the first 12 sites by review priority contained 2,209 of
 2,268 distances above ten voxels. The mean support gap alone selected
 the same 12 sites. Both orders missed a site with a large discrepancy.
 The findings concern the selected patches, with no universal safe cutoff.
+
+## Nine-point results
+
+We tested 32 larger patches, eight on each of PHerc0211, PHerc0306B,
+PHerc0343 and PHerc0841. Each method used the same nine exact points.
+The stitched comparison fitted four separate four-point patches and
+averaged the duplicated XYZ coordinates on their edges. The joint fit
+also changes the starting surface and regularization. This comparison
+measures the combined effect of those choices.
+
+| Method | Mean distance | Mean near joins | Excess turn | Distances above 10 voxels | Flagged faces |
+|---|---:|---:|---:|---:|---:|
+| Four patches with edges averaged | 3.403 | 2.595 | 17.70° | 131,009 | 1,439 |
+| Joint nine-point fit | 3.197 | 2.227 | 2.09° | 125,841 | 0 |
+| Nine-point adaptation of Scrollphase | 3.249 | 2.286 | 1.28° | 112,109 | 0 |
+
+Distances are in native voxels. We queried 157 × 157 interior knots
+in each direction per patch against the other surface's triangles
+(1,577,536 distances per method). The join region covers five knots
+across both internal lines. Excess turn is the average of each site's
+95th percentile of positive excess in absolute tangent turn over the
+reference at 322 crossings. A flagged face is collapsed or reverses
+orientation relative to the starting cubic chart. This check cannot
+identify a jump to another winding.
+
+The joint fit reduced excess turn at all 32 sites and mean error around
+the joins at 27. The whole-patch reduction of 6.0% missed the 10% target.
+The 95% resampling interval ran from a 5.6% increase to a 16.8% reduction.
+One site supplied about 80% of the net gain. All flagged faces in the
+stitched result appeared during edge averaging. Scrollphase had fewer
+large distances and lower excess turn than the joint fit.
+
+The table uses unrounded Python proposals. On the same sites the native
+command kept all 288 guides fixed and every one of the 829,472 output
+positions lay within 0.0015 voxel of the Python fit. Review the sheet
+in CT even when the joins look smooth.

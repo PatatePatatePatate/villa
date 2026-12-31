@@ -6,6 +6,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <set>
@@ -55,28 +56,41 @@ bool declaresFrame(const Json& source)
            source.contains("coordinates");
 }
 
-void requireGlobalFrame(const Json& source)
+void rejectLocalFrame(const Json& source)
 {
     for (const auto* field : {"coordinate_binding", "origin", "xyz_origin", "origin_xyz",
                               "offset", "transform", "affine", "axes", "level", "scale", "spacing"})
         if (source.contains(field))
             throw std::invalid_argument(std::string("unsupported coordinate field: ") + field);
-    if (source.contains("metadata") && declaresFrame(source.at("metadata")))
-        throw std::invalid_argument("coordinate declarations belong on the document or collection");
 }
-} // namespace
 
-std::array<geometry::Point, 4> loadCornerPoints(
-    const std::filesystem::path& input, const std::array<std::string, 4>& ids,
+void requireGlobalFrame(const Json& source)
+{
+    rejectLocalFrame(source);
+    // Metadata can accompany a document, collection or individual point.
+    // None of these containers is an additional coordinate frame.
+    if (source.contains("metadata")) {
+        const auto& meta = source.at("metadata");
+        rejectLocalFrame(meta);
+        if (declaresFrame(meta))
+            throw std::invalid_argument("coordinate declarations belong on the document or collection");
+    }
+}
+
+template<std::size_t N>
+std::array<geometry::Point, N> loadPoints(
+    const std::filesystem::path& input, const std::array<std::string, N>& ids,
     const std::string& volumeUuid, std::optional<double> sourceScale)
 {
+    static_assert(N == 4 || N == 9);
     const bool scoped = ids.front().contains('/');
-    std::array<std::uint64_t, 4> collections{};
-    std::array<geometry::PointId, 4> points{};
-    for (size_t i = 0; i < ids.size(); ++i) {
+    std::array<std::uint64_t, N> collections{};
+    std::array<geometry::PointId, N> points{};
+    for (std::size_t i = 0; i < ids.size(); ++i) {
         std::string_view id = ids[i];
         if (id.contains('/') != scoped)
-            throw std::invalid_argument("use four point IDs or four collection/point pairs");
+            throw std::invalid_argument(N == 4 ? "use four point IDs or four collection/point pairs"
+                                               : "use nine point IDs or nine collection/point pairs");
         if (scoped) {
             const auto slash = id.find('/');
             collections[i] = collectionId(id.substr(0, slash));
@@ -93,8 +107,8 @@ std::array<geometry::Point, 4> loadCornerPoints(
 
     std::set<std::uint64_t> collectionIds;
     std::set<geometry::PointId> bareIds;
-    std::array<geometry::Point, 4> result{};
-    std::array<bool, 4> found{};
+    std::array<geometry::Point, N> result{};
+    std::array<bool, N> found{};
     for (const auto& [key, collection] : doc.at("collections").items()) {
         const auto cid = collectionId(key);
         if (!collectionIds.insert(cid).second)
@@ -111,7 +125,7 @@ std::array<geometry::Point, 4> loadCornerPoints(
                 if (!bareIds.insert(id).second)
                     throw std::invalid_argument("ambiguous point IDs, use collection/point pairs");
         }
-        for (size_t i = 0; i < ids.size(); ++i) {
+        for (std::size_t i = 0; i < ids.size(); ++i) {
             if (scoped && collections[i] != cid) continue;
             const auto index = decoded.points.indexOf(points[i]);
             if (!index) continue;
@@ -135,12 +149,28 @@ std::array<geometry::Point, 4> loadCornerPoints(
     }
 
     std::set<geometry::Point> distinct;
-    for (size_t i = 0; i < ids.size(); ++i) {
+    for (std::size_t i = 0; i < ids.size(); ++i) {
         if (!found[i]) throw std::invalid_argument("unknown point: " + ids[i]);
         if (!distinct.insert(result[i]).second)
-            throw std::invalid_argument("choose four distinct corner positions");
+            throw std::invalid_argument(N == 4 ? "choose four distinct corner positions"
+                                               : "choose nine distinct guide positions");
     }
     return result;
+}
+} // namespace
+
+std::array<geometry::Point, 4> loadCornerPoints(
+    const std::filesystem::path& input, const std::array<std::string, 4>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale)
+{
+    return loadPoints(input, ids, volumeUuid, sourceScale);
+}
+
+std::array<geometry::Point, 9> loadGuidePoints(
+    const std::filesystem::path& input, const std::array<std::string, 9>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale)
+{
+    return loadPoints(input, ids, volumeUuid, sourceScale);
 }
 
 } // namespace vc::snap

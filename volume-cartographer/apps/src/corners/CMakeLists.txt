@@ -1,0 +1,40 @@
+# Optional CPU build of the surface proposal tool and its three test targets.
+cmake_minimum_required(VERSION 3.28)
+project(vc_corner_tools LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+get_filename_component(vc_root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+
+find_package(OpenCV CONFIG REQUIRED COMPONENTS core)
+find_package(Boost CONFIG REQUIRED COMPONENTS program_options)
+set(VC_READER_BUILD_PYTHON OFF)
+set(VC_READER_ENABLE_CUDA OFF)
+set(VC_READER_BUILD_C_API OFF)
+set(VC_READER_SHARED_READER OFF)
+add_subdirectory("${vc_root}/../vc_reader" reader EXCLUDE_FROM_ALL)
+foreach(flag BUILD_ADAPTERS BUILD_LINKING BUILD_TOOLS BUILD_TESTS BUILD_SERVER WITH_LEMON WITH_CUDA)
+    set(VC_OBJECT_STORE_${flag} OFF)
+endforeach()
+add_subdirectory("${vc_root}/../vc_object_store" objects EXCLUDE_FROM_ALL)
+
+include(CornerTargets.cmake)
+vc_add_corner_app()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_library(doctest::doctest INTERFACE IMPORTED)
+    set_target_properties(doctest::doctest PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
+        "${vc_root}/core/test;${vc_root}/core/test/doctest_compat")
+
+    function(vc_add_test)
+        cmake_parse_arguments(T "" "NAME" "SOURCES;LIBS;INCLUDES" ${ARGN})
+        add_executable(${T_NAME} ${T_SOURCES})
+        target_link_libraries(${T_NAME} PRIVATE ${T_LIBS})
+        target_include_directories(${T_NAME} PRIVATE ${T_INCLUDES})
+        add_test(NAME ${T_NAME} COMMAND ${T_NAME})
+    endfunction()
+    vc_add_corner_tests()
+endif()

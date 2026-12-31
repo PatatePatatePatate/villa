@@ -107,11 +107,8 @@ add_subdirectory(VC3D)
 add_executable(vc_render_tifxyz src/vc_render_tifxyz.cpp)
 target_link_libraries(vc_render_tifxyz vc_core Boost::program_options)
 
-add_executable(vc_surface_from_corners
-    src/vc_surface_from_corners.cpp src/corners/CornerPoints.cpp
-    src/corners/CornerPhase.cpp src/corners/CornerSurface.cpp)
-target_link_libraries(vc_surface_from_corners PRIVATE
-    vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core Boost::program_options)
+include(src/corners/CornerTargets.cmake)
+vc_add_corner_app()
 
 add_executable(vc_objrefine src/ObjAlphaCompRefinement.cpp)
 target_link_libraries(vc_objrefine vc_core)

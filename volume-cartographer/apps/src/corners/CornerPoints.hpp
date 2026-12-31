@@ -14,4 +14,10 @@ namespace vc::snap {
     const std::filesystem::path& input, const std::array<std::string, 4>& ids,
     const std::string& volumeUuid, std::optional<double> sourceScale);
 
+// Same ID and coordinate rules, with a 3 × 3 chart in row-major order.
+// The caller selects the orientation. Entry 3 * row + column is never reordered.
+[[nodiscard]] std::array<std::array<double, 3>, 9> loadGuidePoints(
+    const std::filesystem::path& input, const std::array<std::string, 9>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale);
+
 } // namespace vc::snap

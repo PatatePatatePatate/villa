@@ -1,4 +1,5 @@
 #include "CornerSurface.hpp"
+#include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
 #include "CornerReview.hpp"
 
@@ -84,6 +85,34 @@ Chart scaffold(const CornerCoordinates& corners, const CornerOptions& options)
                 throw std::invalid_argument("the corner chart is nearly collinear");
         }
     }
+    return chart;
+}
+
+Chart scaffold(const GuideCoordinates& guides, const CornerOptions& options)
+{
+    constexpr int side = 161;
+    if (options.rows.value_or(side) != side || options.cols.value_or(side) != side)
+        throw std::invalid_argument("the guide grid requires exactly 161 rows and columns");
+
+    // Each guide interval spans 80 knots. Check the physical scale and
+    // shear of the four coarse cells before sampling any M7 or CT data.
+    const auto at = [&](int i) {
+        const auto& p = guides[i];
+        return cv::Vec3d{p[0], p[1], p[2]};
+    };
+    for (const int tl : {0, 1, 3, 4}) {
+        for (const int i : {tl, tl + 1, tl + 3, tl + 4}) {
+            const auto across = at(i + (i % 3 == tl % 3 ? 1 : -1)) - at(i);
+            const auto down = at(i + (i < tl + 3 ? 3 : -3)) - at(i);
+            const double a = cv::norm(across), b = cv::norm(down);
+            if (!(100 <= a && a <= 212 && 100 <= b && b <= 212))
+                throw std::invalid_argument("adjacent guides must be 100 to 212 level-zero voxels apart");
+            if (!(std::abs(across.dot(down)) <= .65 * a * b))
+                throw std::invalid_argument("guide grid has excessive shear");
+        }
+    }
+    Chart chart{side, side, std::vector<float>(3 * side * side), std::vector<float>(3 * side * side)};
+    sampleGuideGrid(guides, chart.xyz, chart.normals);
     return chart;
 }
 
@@ -204,7 +233,7 @@ std::vector<std::uint8_t> displayBytes(const std::vector<float>& input, bool win
 }
 
 // Test the two triangles on each diagonal against the corresponding
-// triangles of the bilinear scaffold. This cannot rule out sheet switches.
+// triangles of the initial scaffold. This cannot rule out sheet switches.
 double checkFaces(const Chart& chart, const std::vector<float>& xyz)
 {
     double worst = 1.0;
@@ -251,24 +280,46 @@ CornerVolume openCornerVolume(
     source.axes = std::vector<std::string>{"z", "y", "x"};
     source.storage.location = root.string();
     source.storage.format = "zarr";
-    const auto checkFrame = [&](const nlohmann::json& attrs) {
+    const auto checkFrame = [&](const nlohmann::json& attrs, bool groupRoot) {
         // Honor both flat and nested declarations, including disagreements
         // between the array and the enclosing group.
         objects::mergeGeometryCoordinates(objects::volumeCoordinates(volumeUuid, 1),
                                           objects::sourceGeometryCoordinates(attrs));
-        if (attrs.contains("origin_xyz") && attrs.at("origin_xyz") != nlohmann::json::array({0, 0, 0}))
-            throw std::invalid_argument("cropped volume origin is unsupported");
+        for (const auto* key : {"origin_xyz", "xyz_origin", "origin", "offset"}) {
+            if (attrs.contains(key) && attrs.at(key) != nlohmann::json::array({0, 0, 0}))
+                throw std::invalid_argument("cropped volume origin is unsupported");
+        }
+        if (attrs.contains("coordinate_binding") || (attrs.contains("level") && attrs.at("level") != 0))
+            throw std::invalid_argument("expected an aligned level-zero volume");
+        // SourceReader prefers axes over _ARRAY_DIMENSIONS. Check both if
+        // present, including at the group root outside the multiscale series.
+        for (const auto* key : {"axes", "_ARRAY_DIMENSIONS"}) {
+            if (!attrs.contains(key)) continue;
+            const auto& axes = attrs.at(key);
+            if (!axes.is_array() || axes.size() != 3)
+                throw std::invalid_argument("expected three volume axes");
+            constexpr const char* names[] = {"z", "y", "x"};
+            for (std::size_t i = 0; i < axes.size(); ++i) {
+                const auto& axis = axes.at(i);
+                if (axis != names[i] && !(axis.is_object() && axis.contains("name") && axis.at("name") == names[i]))
+                    throw std::invalid_argument("expected consistent ZYX axes");
+            }
+        }
         if (attrs.contains("coordinateTransformations")) {
             const auto& transforms = attrs.at("coordinateTransformations");
             if (!transforms.is_array()) throw std::invalid_argument("invalid volume coordinate transformations");
-            const auto grid = vcr::sources::storageTransform({"z", "y", "x"}, {}, {transforms});
-            if (grid.transform && grid.transform->forward != vcr::catalog::Affine::identity())
-                throw std::invalid_argument("volume coordinates must be native level-zero voxels");
+            // Array transforms are resolved with the series' units below.
+            // A group-level declaration outside multiscales has no such context.
+            if (groupRoot) {
+                const auto grid = vcr::sources::storageTransform({"z", "y", "x"}, {}, {transforms});
+                if (grid.transform && grid.transform->forward != vcr::catalog::Affine::identity())
+                    throw std::invalid_argument("volume coordinates must be native level-zero voxels");
+            }
         }
     };
     if (!vcr::zarr::isArrayNode(root.string(), local)) {
         auto group = vcr::zarr::Group::open(root.string(), local);
-        checkFrame(group.attributes());
+        checkFrame(group.attributes(), true);
         const auto level = vcr::zarr::openPyramidLevel(root.string(), 0, local);
         source.storage.selection.arrayPath = fs::relative(level.location, root).generic_string();
     }
@@ -278,7 +329,7 @@ CornerVolume openCornerVolume(
     auto opened = reader.zarrArray();
     if (!opened || !reader.directArray() || reader.rawAxes() != std::vector<std::string>{"z", "y", "x"})
         throw std::invalid_argument("expected a scalar ZYX array");
-    checkFrame(vcr::zarr::arrayAttributes(*opened, local));
+    checkFrame(vcr::zarr::arrayAttributes(*opened, local), false);
     const auto& resolved = reader.resolved();
     CornerVolume input{opened, std::nullopt};
     // Storage spacing in physical units does not change level-zero indices.
@@ -308,8 +359,11 @@ CornerVolume openCornerVolume(
     return input;
 }
 
-vcr::tifxyz::Surface surfaceFromCorners(
-    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+namespace {
+
+template <std::size_t N>
+vcr::tifxyz::Surface fitSurface(
+    const std::array<std::array<double, 3>, N>& anchors, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
     if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
@@ -323,11 +377,12 @@ vcr::tifxyz::Surface surfaceFromCorners(
     if (options.allowSparse && spec.fill != std::vector<std::uint8_t>{0})
         throw std::invalid_argument("sparse M7 must use zero as its missing-chunk fill");
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
-    const auto chart = scaffold(corners, options);
+    static_assert(N == 4 || N == 9);
+    const auto chart = scaffold(anchors, options);
     checkSupport(chart, m7, options.allowSparse, "M7");
     const auto stack = profiles(chart, m7, "M7");
     const int h = chart.rows, w = chart.cols;
-    const auto offsets = fitCornerPhase(h, w, stack);
+    const auto offsets = N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     std::vector<float> xyz = chart.xyz;
     int hits = 0, atLimit = 0;
     float maxStep = 0;
@@ -342,11 +397,14 @@ vcr::tifxyz::Surface surfaceFromCorners(
         if (i >= w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - w]));
         for (int a = 0; a < 3; ++a) xyz[3*i+a] += dz * chart.normals[3*i+a];
     }
-    const int cornerIndices[] = {0, w - 1, (h - 1) * w, h * w - 1};
-    for (int j = 0; j < 4; ++j)
+    constexpr int side = N == 4 ? 2 : 3;
+    for (int j = 0; j < side * side; ++j) {
+        const int row = (j / side) * (h - 1) / (side - 1);
+        const int col = (j % side) * (w - 1) / (side - 1);
         for (int a = 0; a < 3; ++a)
-            if (xyz[3 * cornerIndices[j] + a] != static_cast<float>(corners[j][a]))
-                throw std::runtime_error("a locked corner moved");
+            if (xyz[3 * (row * w + col) + a] != static_cast<float>(anchors[j][a]))
+                throw std::runtime_error("a locked guide moved");
+    }
     const double cosine = checkFaces(chart, xyz);
     const double support = double(hits) / (h * w);
     std::vector<std::string> flags;
@@ -369,13 +427,30 @@ vcr::tifxyz::Surface surfaceFromCorners(
     meta.scale = {1.0 / pitch, 1.0 / pitch};
     meta.extra = {
         {"volume_uuid", options.volumeUuid}, {"scale_factor", 1},
-        {"review_status", "unreviewed"}, {"method", "four_corner_phase"},
+        {"review_status", "unreviewed"}, {"method", N == 4 ? "four_corner_phase" : "nine-guide-phase-v1"},
         {"corner_fit", {{"rows", h}, {"cols", w}, {"flags", flags}, {"allow_sparse", options.allowSparse},
             {"m7_support", support}, {"min_face_cosine", cosine},
             {"review_priority", review.priority}, {"weak_support_cell", review.weakCell},
             {"mean_support_gap", review.gap}, {"rms_neighbor_offset_step", review.rms},
             {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
+    if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
     return vcr::tifxyz::Surface(h, w, std::move(xyz), {}, std::move(meta));
+}
+
+} // namespace
+
+vcr::tifxyz::Surface surfaceFromCorners(
+    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
+{
+    return fitSurface(corners, m7, options, inspection, ct);
+}
+
+vcr::tifxyz::Surface surfaceFromGuides(
+    const GuideCoordinates& guides, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
+{
+    return fitSurface(guides, m7, options, inspection, ct);
 }
 
 } // namespace vc::snap

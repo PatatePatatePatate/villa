@@ -13,4 +13,9 @@ namespace vc::snap {
 // mismatch, nonfinite/out-of-range scores or a constant prediction field.
 [[nodiscard]] std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> profiles);
 
+// Fit one 161 x 161 grid with the same profile layout as fitCornerPhase.
+// The nine guide vertices at rows and columns {0, 80, 160} stay at zero.
+// Throws std::invalid_argument on other sizes or invalid prediction scores.
+[[nodiscard]] std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> profiles);
+
 } // namespace vc::snap

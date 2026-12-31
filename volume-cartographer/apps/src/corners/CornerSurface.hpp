@@ -13,6 +13,7 @@
 namespace vc::snap {
 
 using CornerCoordinates = std::array<std::array<double, 3>, 4>;
+using GuideCoordinates = std::array<std::array<double, 3>, 9>;
 
 // The four vertices must be in row-major order, expressed in native XYZ
 // voxels of the supplied level-zero M7 array. A fit is always unreviewed.
@@ -43,6 +44,12 @@ struct CornerInspection {
 
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromCorners(
     const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
+
+// Nine guide vertices in row-major order. Fits the whole 161 x 161 chart
+// with all nine guides locked, including the center and the four edge midpoints.
+[[nodiscard]] vcr::tifxyz::Surface surfaceFromGuides(
+    const GuideCoordinates& guides, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
 
 } // namespace vc::snap

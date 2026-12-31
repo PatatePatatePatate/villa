@@ -77,19 +77,8 @@ vc_add_test(NAME test_thread_pool_lifecycle)
 
 vc_add_test(NAME test_surface_area_units)
 
-set(_corner_src "${CMAKE_CURRENT_SOURCE_DIR}/../../apps/src/corners")
-vc_add_test(NAME test_corner_points
-    SOURCES test_corner_points.cpp "${_corner_src}/CornerPoints.cpp"
-    INCLUDES "${_corner_src}"
-    LIBS doctest::doctest vc_object_store::vc_geometry)
-vc_add_test(NAME test_corner_phase
-    SOURCES test_corner_phase.cpp "${_corner_src}/CornerPhase.cpp"
-    INCLUDES "${_corner_src}"
-    LIBS doctest::doctest opencv_core)
-vc_add_test(NAME test_corner_surface
-    SOURCES test_corner_surface.cpp "${_corner_src}/CornerSurface.cpp" "${_corner_src}/CornerPhase.cpp"
-    INCLUDES "${_corner_src}"
-    LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
+include(../../apps/src/corners/CornerTargets.cmake)
+vc_add_corner_tests()
 
 vc_add_test(NAME test_segmentation_autosave_state
     LIBS doctest::doctest
