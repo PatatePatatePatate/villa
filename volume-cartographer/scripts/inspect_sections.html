@@ -1,0 +1,1019 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-LhpNS2myeZbbGm2jSJ0S78Q748zJakoY9GID9l0oee0=' 'sha256-iKqC8PY/WqxhOPnkalBNIPdiEfq3cjDXW8GhnbgLEqw='; style-src 'sha256-3i7qao8uUu4XPBLCjvno5k9rISrvWfmLNTfD89o+yHw='; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CT section inspector · Surface review</title>
+<style>
+:root {
+  color-scheme:light;
+  --bg:#f3f5f3; --ink:#142c31; --green:#006555; --line:#ccd8d4; --muted:#465e61;
+  --deep:#10232c; --labels:#c6d9dc; --a:#5af0ce; --b:#ffbd6c; --both:#e6b7ff;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  font:14px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body,h1,h2,h3,p,fieldset,legend {margin:0;padding:0}
+body {background:var(--bg);color:var(--ink)}
+main {width:min(100%,1500px);margin:auto;padding:21px clamp(14px,2.4vw,36px)}
+h1 {font-size:clamp(21px,2.1vw,26px);font-weight:680;line-height:1.15;letter-spacing:-.04em}
+h2 {font-size:16px;line-height:1.25;letter-spacing:-.016em;font-weight:620}
+button,input {font:inherit;color:inherit;min-width:0}
+button,summary,input[type=range],input[type=checkbox],.toggles label {cursor:pointer}
+button,input[type=number] {
+  border-radius:8px;min-height:35px;border:1px solid #b9cac5;background:white;
+  font-size:13px;font-weight:570;padding:6px 11px;
+}
+button {display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap}
+button:disabled,input:disabled {opacity:.48;cursor:default}
+button:hover:enabled {background:#e7f2eb;border-color:#94b1a7}
+.primary,.segments button[aria-pressed=true],#clean[aria-pressed=true] {
+  background:var(--green);color:white;border-color:var(--green);
+}
+.primary:hover:enabled {background:#004d40}
+input[type=range] {flex:1;min-width:50px;height:26px;margin:0}
+input[type=range],input[type=checkbox] {accent-color:var(--green)}
+input[type=checkbox] {width:16px;height:16px;margin:0}
+:focus-visible {outline:3px solid #088a78;outline-offset:3px}
+#workspace:focus {outline:0}
+.sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+header,.brand,.actions,.line,.controls,.identity,#legend,.heading,#guide-row,footer,#flag-nav,
+#busy,.toggles label,#overlap,#probe-controls label,.segments {display:flex;align-items:center;gap:10px}
+header,#legend,#guide-row,footer,#busy {justify-content:space-between}
+header,.identity,.actions,.toggles,.controls,#legend,#guide-row,footer {flex-wrap:wrap}
+header {padding-bottom:15px;border-bottom:1px solid var(--line)}
+.brand svg {width:39px;height:39px;color:var(--green)}
+.eyebrow,legend,.private {text-transform:uppercase;letter-spacing:.13em;font-weight:730;font-size:10px}
+.eyebrow,legend {color:var(--green);margin-bottom:4px}
+.private {background:#f8eaca;color:#754613;padding:5px 8px;border-radius:4px;letter-spacing:.08em}
+#clear {background:transparent}
+#landing {max-width:740px;margin:clamp(26px,8vh,92px) auto}
+.intro {padding:clamp(26px,4vw,50px) 25px 35px;background:white;text-align:center;border:1.5px dashed #9cb4ad;border-radius:18px}
+.illustration {display:block;width:min(80%,275px);margin:0 auto 23px}
+.intro h2 {font-size:clamp(23px,3vw,31px);letter-spacing:-.035em;margin-top:8px}
+.intro p:not(.eyebrow),.privacy {color:var(--muted);max-width:490px;margin:13px auto 0;font-size:15px;line-height:1.55}
+.intro button {margin:22px auto 3px;padding:10px 20px;min-height:45px;font-size:15px}
+.intro p.small,.privacy {font-size:13px}
+.privacy {margin:17px auto;max-width:580px;text-align:center}
+code {font: .92em var(--mono);overflow-wrap:anywhere}
+#busy,#notice,#flags {margin:12px 0;padding:10px 13px;border-radius:8px}
+#busy {background:#e0ede7;color:#195445}
+#notice {background:#fff1ef;border:1px solid #eccdc9;color:#832422}
+#flags {background:#fff5e0;color:#6b3a0c;border:1px solid #ebd7b4;font-size:13px}
+summary {font-weight:620;width:fit-content}
+#warnings {padding-left:20px;max-height:12em;overflow:auto;overflow-wrap:anywhere}
+#flag-nav button {font-size:12px;min-height:29px;padding:4px 8px}
+#drop {position:fixed;inset:10px;display:grid;place-items:center;pointer-events:none;background:#f3fbf9f5;
+  border:2px dashed var(--green);border-radius:16px;color:var(--green);font-size:22px;font-weight:620}
+.identity {font-size:13px;color:var(--muted);gap:8px 18px;margin:15px 0;overflow-wrap:anywhere}
+#uuid {color:var(--ink);font:600 12px var(--mono)}
+.key {margin-right:5px}
+#layout {color:var(--green);font-weight:620}
+#flag-count {margin-left:auto;font-size:12px;font-weight:600}
+#flag-count.warn {color:#893e05}
+.controls {
+  justify-content:space-between;align-items:end;gap:13px clamp(14px,1.9vw,28px);
+  background:white;border:1px solid var(--line);border-radius:12px;padding:12px 16px 14px;
+}
+fieldset {border:0;min-width:0}
+.controls .line {gap:6px}
+#frame-controls {flex:1;min-width:min(100%,246px)}
+#z-read,#position {font:12px var(--mono);white-space:nowrap}
+#z-read {font-size:14px;font-weight:600;min-width:56px}
+#position {color:var(--muted);min-width:47px;text-align:center}
+.step {width:34px;padding:4px;line-height:1;font-size:19px}
+#probe-controls label {font-size:12px;color:var(--muted);gap:5px;font-weight:570}
+#probe-controls input {width:63px;font:14px var(--mono);padding-inline:7px;color:var(--ink)}
+.segments {border-radius:8px;padding:3px;gap:2px;background:#e6ede8}
+.segments button {border:none;background:transparent;min-height:29px;padding:4px 9px}
+.segments button:hover:enabled {background:#d1e5d9;color:#124738}
+#legend {margin:11px 1px;gap:8px}
+.toggles {gap:5px 18px;font-size:13px;font-weight:540}
+.toggles label,#overlap {gap:6px;min-height:33px}
+.toggles label:has(input:disabled),.toggles label:has(input:not(:checked)),#overlap.dim {color:#596e72}
+.swatch {height:11px;width:11px;display:inline-block;border:1px solid #28393988;border-radius:2px}
+.a {--tone:var(--a)}
+.b {--tone:var(--b)}
+.both {--tone:var(--both)}
+.swatch {background:var(--tone)}
+#clean {min-height:31px;font-size:12px;padding:4px 9px}
+.window {font-size:12px;color:var(--muted);gap:8px;flex-wrap:wrap}
+#low,#high {font:12px var(--mono)}
+.window i {width:72px;height:8px;background:linear-gradient(90deg,black,white);border-radius:6px;border:1px solid #aeb8b7}
+#images {display:grid;gap:13px;grid-template-columns:1.32fr 1fr 1fr}
+#images.solo {grid-template-columns:1.15fr 1fr}
+.card {min-width:0;border-radius:13px;overflow:hidden;color:white;background:var(--deep);
+  display:flex;flex-direction:column;border:1px solid #172e35}
+.heading {padding:11px 14px;min-height:52px;gap:8px;flex-wrap:wrap}
+.heading h2 {font-size:15px}
+#slice-title {margin-left:auto;font:12px var(--mono);color:var(--labels)}
+.badge {display:grid;place-items:center;background:var(--tone);height:22px;width:22px;color:#0c202a;
+  border-radius:5px;font:700 13px var(--mono)}
+.follow {margin-left:auto;min-height:29px;padding:4px 8px;background:#1a303a;color:#ecf4f5;
+  border-color:#536770;font-size:12px;gap:5px}
+.follow:hover:enabled {color:#fff;background:#29434c}
+.follow[aria-pressed=true] {border-color:var(--tone);color:var(--tone)}
+.follow[aria-pressed=true]::before {content:"✓"}
+.picture {position:relative;background:#070f14;min-height:clamp(255px,min(32vw,49vh),510px);flex:1}
+.solo .picture {min-height:clamp(300px,min(42vw,55vh),550px)}
+canvas {position:absolute;inset:0;display:block;width:100%;height:100%;cursor:crosshair;touch-action:manipulation}
+canvas:focus-visible {outline-color:var(--tone,var(--a));outline-offset:-3px}
+.zoomed canvas {touch-action:none;cursor:grab}
+.zoomed canvas:active {cursor:grabbing}
+.footer {font-size:12.5px;color:var(--labels);padding:11px 14px;line-height:1.5;overflow-wrap:anywhere}
+.xyz,#native-read {color:white;font:12px/1.5 var(--mono);white-space:pre-wrap}
+.footer p+p {margin-top:4px}
+.offset {color:var(--tone)}
+.offset.far {color:#ffcb98}
+#guide-row {font-size:13.5px;margin:13px 0 6px;padding:10px 13px;background:#e1ebe7;color:#17463c;border-radius:8px}
+#gap {font:600 12px var(--mono);color:#4f355a}
+#gesture,footer {font-size:12.5px;color:var(--muted)}
+footer {border-top:1px solid var(--line);margin:15px 0 0;padding-top:12px;font-size:12px}
+dialog {width:min(95vw,610px);max-height:88vh;overflow:auto;border-radius:13px;line-height:1.55;
+  padding:22px;border:1px solid #c8d6d3;background:#fff;color:var(--ink);box-shadow:0 12px 70px #11212530}
+dialog .heading {padding:0;justify-content:space-between;min-height:36px}
+dialog h2 {font-size:21px!important;letter-spacing:-.03em}
+dialog h3 {margin-top:15px;font-size:15px;color:var(--green)}
+dialog p {margin-top:6px}
+dialog::backdrop {background:#111c24a1}
+@media (max-width:1150px) {
+  main {padding-inline:16px}
+  .controls {display:grid;grid-template-columns:1fr 1fr 1fr}
+  #frame-controls {grid-column:span 2}
+  #jumps {grid-column:span 2}
+  .card .heading {padding:9px 10px}
+  .heading h2 {font-size:14px}
+  .footer {padding:9px 10px}
+  .xyz {font-size:11.5px}
+  #images {gap:10px;grid-template-columns:1.18fr 1fr 1fr}
+  .toggles {gap:5px 12px}
+}
+@media (max-width:960px) {
+  #images {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #native-card {grid-column:1/-1}
+  .solo #native-card {grid-column:auto}
+  .picture,.solo .picture {min-height:clamp(220px,41vw,370px)}
+  #native-card .picture {min-height:clamp(260px,43vh,395px)}
+  .identity {gap:7px 12px}
+  #flag-count {margin-left:0}
+}
+@media (max-width:760px) {
+  main {padding:14px 12px}
+  header {padding-bottom:12px}
+  .brand {gap:8px}
+  .brand svg {width:32px;height:32px}
+  .identity {font-size:12px;margin:11px 0}
+  .actions {gap:7px}
+  .controls {gap:10px;grid-template-columns:minmax(0,1fr) auto;padding:10px}
+  #frame-controls,#jumps {grid-column:1/-1}
+  #probe-controls {grid-column:1}
+  #scale-controls {grid-column:2;grid-row:2}
+  #jumps .line {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #jumps .line.single {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #legend {margin:7px 0}
+  #images.solo {grid-template-columns:1fr}
+  #native-card .picture {min-height:clamp(195px,52vw,330px)}
+  .picture,.solo .picture {min-height:clamp(170px,41vw,315px)}
+  .footer {font-size:12px}
+  .card .heading {gap:6px}
+  .brand h1 {font-size:21px}
+}
+@media (max-width:545px) {
+  main {padding:12px 10px}
+  .brand {width:100%}
+  .actions {width:100%;gap:5px;justify-content:flex-end}
+  .actions button {font-size:12px;padding-inline:8px}
+  .private {margin-right:auto;letter-spacing:.02em;font-size:9px;padding:4px 5px}
+  .controls {gap:8px 9px}
+  .controls .line {gap:4px}
+  #probe-controls .line {justify-content:space-between}
+  #probe-controls label {display:block;flex:1;min-width:0}
+  #probe-controls input {font-size:16px;width:100%;display:block;padding:4px 5px}
+  .segments {gap:1px}
+  .segments button {font-size:12px;padding:4px 7px}
+  #jumps button {font-size:12px;padding-inline:4px}
+  #jumps .line {grid-template-columns:.85fr 1.3fr .95fr}
+  #position {font-size:11px;min-width:36px}
+  .toggles {font-size:12px;gap:2px 11px}
+  .toggles label,#overlap {gap:4px}
+  .window {font-size:11px}
+  .card .heading {padding:8px}
+  #images {gap:6px}
+  .card:not(#native-card) h2 {font-size:12px}
+  .badge {width:17px;height:17px;font-size:11px}
+  .follow {width:100%;margin:0}
+  .picture {min-height:clamp(130px,38vw,213px)}
+  .solo .picture {min-height:clamp(200px,79vw,360px)}
+  .solo .follow {width:auto;margin-left:auto}
+  .xyz {font-size:11px}
+  .footer {padding:8px;font-size:11.5px}
+  #guide-row {font-size:12.5px}
+  .intro {padding:25px 13px}
+  .intro p:not(.eyebrow) {font-size:14px}
+  .intro .small {font-size:12px!important}
+}
+@media (pointer:coarse) {
+  button,.actions button,.controls button,#clean,.follow,.segments button,.toggles label,input[type=number],summary {min-height:44px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 42 42" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 11V4h7m22 0h7v7m0 20v7h-7m-22 0H3v-7"/>
+      <path d="M5 18C17 21 24 6 37 11M5 25C17 28 24 13 37 18M5 32C17 35 24 20 37 25"/>
+      <circle cx="21" cy="21" r="4" fill="white"/>
+    </svg>
+    <div><p class="eyebrow">Surface review</p><h1>CT section inspector</h1></div>
+  </div>
+  <div class="actions">
+    <span class="private">Private · Local only</span>
+    <button id="help" type="button" aria-haspopup="dialog">Reading guide</button>
+    <button class="open primary" type="button" hidden>Open JSON</button>
+    <button id="clear" type="button" hidden>Clear</button>
+  </div>
+</header>
+<input hidden id="chooser" type="file" accept=".json,application/json" aria-label="Choose a local CT section export">
+<noscript>Enable JavaScript locally to view a section export.</noscript>
+<section id="busy" hidden>
+  <p role="status">Checking the local CT packet…</p>
+  <button type="button" id="cancel">Cancel</button>
+</section>
+<p id="notice" role="alert" hidden></p>
+<section id="landing" aria-labelledby="welcome">
+  <div class="intro">
+    <svg viewBox="0 0 310 144" class="illustration" aria-hidden="true" fill="none" stroke-linejoin="round">
+      <rect x="11" y="6" width="132" height="132" rx="14" fill="#10232c"/>
+      <g stroke="#c6dad8">
+        <path d="M21 63Q60 18 98 37T134 67M21 82Q60 37 98 56T134 86M21 101Q60 56 98 75T134 105M21 120Q60 75 98 94T134 124" opacity=".47" stroke-width="5"/>
+        <path d="M21 69Q60 24 98 43T134 73M21 88Q60 43 98 62T134 92M21 107Q60 62 98 81T134 111M21 126Q60 81 98 100T134 130" opacity=".3"/>
+      </g>
+      <path d="M21 82Q60 37 98 56T134 86" stroke="#60efd1" stroke-width="2.8"/>
+      <path d="M167 83L224 42L298 68L243 115Z" fill="#d2e7df" stroke="#33735e" stroke-width="1.6"/>
+      <g stroke="#73a892">
+        <path d="M181 73L257 103M195 62L270 91M209 52L284 80M187 91L243 49M205 99L261 55M224 107L280 62"/>
+      </g>
+      <path d="M167 83L224 42L298 68L243 115Z" stroke="#33735e" stroke-width="1.5"/>
+      <path d="M77 51H153L232 76" stroke="#ae741c" stroke-dasharray="4 4" stroke-width="1.6"/>
+      <g fill="#ffcc72" stroke="#725122" stroke-width="1.8"><circle cx="77" cy="51" r="5"/><circle cx="232" cy="76" r="5"/></g>
+    </svg>
+    <p class="eyebrow">Linked CT views</p>
+    <h2 id="welcome">Follow a surface across slices</h2>
+    <p>Drop <code>sections.json</code> here to inspect native XY sections beside the flattened CT. A second fit appears when the export includes a comparison.</p>
+    <button class="open primary" type="button">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+        <path d="M2 6V4a1 1 0 0 1 1-1h5l2 3h7a1 1 0 0 1 1 1v2H5L2 17Z"/><path d="M2 17h14l3-8H5"/>
+      </svg> Open sections.json
+    </button>
+    <p class="small"><code>vc-ct-sections-v1</code> · One file · Up to 48 MiB</p>
+  </div>
+  <p class="privacy">Use the export from <code>vc_surface_from_corners --sections --ct DIR --review OUT</code>. It contains private CT data. This viewer reads the file locally without uploading or saving it.</p>
+</section>
+<section id="workspace" hidden tabindex="-1" aria-label="Linked CT inspection">
+  <div class="identity">
+    <div><span class="key">Surface UUID</span> <bdi id="uuid"></bdi></div>
+    <span id="layout"></span><span id="dimensions"></span><span id="flat-size"></span>
+    <span id="flag-count"></span>
+  </div>
+  <details id="flags" hidden>
+    <summary id="warning-title">Export warnings</summary>
+    <ul id="warnings"></ul>
+    <div id="flag-nav"><button id="flag-prev">Previous</button><span id="flag-page"></span><button id="flag-next">Next</button></div>
+  </details>
+  <div class="controls">
+    <fieldset id="frame-controls">
+      <legend>Native XY</legend>
+      <div class="line"><output id="z-read" for="z"></output>
+        <button id="previous" class="step" aria-label="Previous saved slice">−</button>
+        <input id="z" type="range" min="0" max="0" step="1" value="0" aria-label="Saved native XY slice">
+        <button id="next" class="step" aria-label="Next saved slice">+</button>
+        <span id="position"></span>
+      </div>
+    </fieldset>
+    <fieldset id="probe-controls">
+      <legend>Vertex · from 0</legend>
+      <div class="line">
+        <label>Row<input id="row" type="number" min="0" step="1" autocomplete="off" inputmode="numeric"></label>
+        <label>Col<input id="col" type="number" min="0" step="1" autocomplete="off" inputmode="numeric"></label>
+      </div>
+    </fieldset>
+    <fieldset id="jumps">
+      <legend>Go to</legend>
+      <div class="line">
+        <button id="center">Center</button>
+        <button id="weak" title="Weak support on the saved fit">Weak support</button>
+        <button id="largest" title="Largest path offset difference">Max gap</button>
+      </div>
+    </fieldset>
+    <fieldset id="scale-controls">
+      <legend>Linked zoom</legend>
+      <div class="segments" role="group" aria-label="Magnification">
+        <button type="button" value="1" aria-pressed="true">Fit</button>
+        <button type="button" value="2" aria-pressed="false">2×</button>
+        <button type="button" value="4" aria-pressed="false">4×</button>
+        <button type="button" value="8" aria-pressed="false">8×</button>
+      </div>
+    </fieldset>
+  </div>
+  <div id="legend">
+    <div class="line toggles">
+      <label><input id="contour0" type="checkbox" checked><i class="swatch a"></i><span id="name0"></span></label>
+      <label id="other-legend"><input id="contour1" type="checkbox" checked><i class="swatch b"></i><span id="name1"></span></label>
+      <span id="overlap"><i class="swatch both"></i>Both</span>
+      <label><input type="checkbox" id="show-point" checked>Probe</label>
+      <label><input type="checkbox" id="guides">Guides</label>
+      <button id="clean" aria-pressed="false">Hide overlays</button>
+    </div>
+    <div class="line window"><span>CT window</span><span id="low"></span><i></i><span id="high"></span></div>
+  </div>
+  <div id="images">
+    <article id="native-card" class="card">
+      <div class="heading"><h2>Native XY</h2><span id="slice-title"></span></div>
+      <div class="picture"><canvas id="xy" tabindex="0" aria-label="Native XY" aria-describedby="gesture live" role="img"></canvas></div>
+      <div class="footer"><p id="native-read"></p><p id="trace"></p></div>
+    </article>
+  </div>
+  <div id="guide-row">
+    <p id="hint" role="status"></p><span id="gap" hidden></span>
+  </div>
+  <p id="gesture">Pick a contour pixel to locate its chart cell. Pick a flat point for the nearest available slice. Arrow keys move the vertex. Shift moves ten. Page Up and Page Down step through slices. Drag to pan while zoomed.</p>
+  <p id="live" class="sr" aria-live="polite" aria-atomic="true"></p>
+  <footer>
+    <span>Private CT · Keep this export local</span>
+    <span>Visual review cannot establish winding identity or detect ink.</span>
+  </footer>
+</section>
+<div id="drop" hidden aria-hidden="true">Drop one CT section JSON</div>
+</main>
+<template id="fit-card">
+  <article class="card">
+    <div class="heading"><span class="badge"></span><h2></h2>
+      <button type="button" class="follow" aria-pressed="false" title="Go to the nearest slice for this fit and follow its Z">Follow Z</button>
+    </div>
+    <div class="picture"><canvas role="img" aria-describedby="gesture live" tabindex="0"></canvas></div>
+    <div class="footer"><p class="xyz"></p><p class="offset"></p></div>
+  </article>
+</template>
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="heading"><h2 id="guide-title">Reading linked CT</h2><button id="close" autofocus>Close</button></div>
+  <h3>Trace a candidate surface</h3>
+  <p>The native image is a direct level-zero XY slice with X increasing rightward and Y downward. The flat views show CT sampled on the two-dimensional chart, with rows increasing downward. Their distances follow chart indices. All views share the export’s intensity window.</p>
+  <p>Use Center, Weak support or Max gap to reach a review point. Weak support comes from the saved fit. Max gap uses the largest absolute path offset difference in the export. A gap measures disagreement between methods. It does not show which fit is more accurate.</p>
+  <h3>Check correspondence</h3>
+  <p>A contour pixel identifies a triangle and its grid cell. The winning triangle is the last one drawn at that pixel for the fit. On overlap, the fit following Z takes priority. The linked vertex is the closest of that triangle’s three vertices to the selected voxel. This is a cell-level match. Coplanar faces may form a mesh.</p>
+  <p>The flat images use bilinear chart positions. Every second pixel in both directions is a vertex. Selecting a flat point snaps to its nearest vertex and follows that fit. The chosen vertex may lie between saved slices. ΔZ is the vertex Z minus the displayed Z. The XY point disappears beyond half a voxel. A small ring or diamond on the chart stays visible.</p>
+  <p>XYZ values are relative to the exported box, rounded to 1/32 voxel. Indices start at zero. Face labels start at one. Exact half ties in these rounded data favor the higher Z. The original unrounded value may favor its neighbor.</p>
+  <h3>Inspect the texture</h3>
+  <p>Look for continuity across adjacent sections and both flattened views. Similar brightness, local orientation or distance alone cannot confirm a winding. Use Hide overlays to see the CT alone. Zoom follows the selected point. Drag to inspect the surrounding area. Fit resets the view.</p>
+  <p>The export contains private scan pixels. This viewer uses local memory only. Clear or close the page to release the selected data.</p>
+</dialog>
+<script id="section-codec">
+'use strict';
+const FILE_LIMIT = 48 * 1024 * 1024;
+const FORMAT = 'vc-ct-sections-v1';
+class SectionError extends Error {}
+function check(ok,message) {
+  if (!ok) throw new SectionError(message);
+}
+function integer(x,lo,hi) {
+  return Number.isInteger(x) && x >= lo && x <= hi;
+}
+function fields(item,required,optional=[]) {
+  check(item && typeof item === 'object' && !Array.isArray(item) &&
+    required.every(k => Object.hasOwn(item,k)) &&
+    Object.keys(item).every(k => required.includes(k) || optional.includes(k)),
+    'Missing or unexpected fields in the section export.');
+}
+function checkPoint(p,rows,cols) {
+  check(Array.isArray(p) && p.length === 2 && integer(p[0],0,rows-1) && integer(p[1],0,cols-1),
+    'A review location falls outside the chart.');
+}
+const digits = new Int16Array(128).fill(-1);
+for (let i=0; i<10; i++) digits[48+i] = i;
+for (let i=0; i<6; i++) digits[65+i] = digits[97+i] = 10+i;
+function decodeGray(text,count) {
+  check(typeof text === 'string' && text.length === 2*count, 'Incorrect CT image size.');
+  const result = new Uint8Array(count);
+  for (let i=0; i<count; i++) {
+    const a=digits[text.charCodeAt(2*i)], b=digits[text.charCodeAt(2*i+1)];
+    check(a >= 0 && b >= 0,'CT bytes must be hexadecimal pairs without spaces.');
+    result[i]=16*a+b;
+  }
+  return result;
+}
+function decodeContour(list,count,faces) {
+  check(Array.isArray(list) && list.length <= 2*count && list.length%2 === 0,
+    'Each contour needs ordered pixel and face pairs.');
+  const pairs = new Uint32Array(list.length);
+  for (let i=0; i<list.length; i+=2) {
+    check(integer(list[i],0,count-1) && (!i || list[i]>list[i-2]) && integer(list[i+1],1,faces),
+      'Invalid face, repeated pixel or out-of-order contour.');
+    pairs[i]=list[i];
+    pairs[i+1]=list[i+1];
+  }
+  return pairs;
+}
+function readSections(raw) {
+  check(raw?.format === FORMAT,'Choose a vc-ct-sections-v1 export from --sections.');
+  const gap = ['path_disagreement_cell','max_path_disagreement'];
+  fields(raw,['format','surface_uuid','rows','cols','guide_grid','flags','weak_support_cell',
+    'width','height','depth','window','fits','slices'],gap);
+  const {surface_uuid:uuid,rows,cols,guide_grid:grid,flags,weak_support_cell:weak,
+    path_disagreement_cell:largest,max_path_disagreement:maximum,width,height,depth,window:range}=raw;
+  check(typeof uuid === 'string' && uuid.trim() && !/[\ud800-\udfff]/u.test(uuid),
+    'The surface UUID must be nonempty text.');
+  check(Array.isArray(flags) && flags.every(x=>typeof x==='string'),'Export flags must be text.');
+  check(integer(rows,21,181) && integer(cols,21,181) && (grid===2 || (grid===3 && rows===161 && cols===161)),
+    'Use a 21–181 grid per axis for four corners or 161 × 161 for nine guides.');
+  checkPoint(weak,rows,cols);
+  const bounds=[width,height,depth];
+  check(bounds.every(x=>integer(x,1,1152)),'Each local box dimension must lie between 1 and 1152.');
+  check(Array.isArray(range) && range.length===2 && range.every(Number.isFinite) &&
+    range[0]>=0 && range[0]<range[1] && range[1]<=65535,'Invalid shared CT window.');
+  check(Array.isArray(raw.fits) && integer(raw.fits.length,1,2),'Expected one saved fit and at most one comparison.');
+  const paired=raw.fits.length===2;
+  check(gap.every(k=>Object.hasOwn(raw,k)===paired),'Gap fields are required only for a pair of fits.');
+  if (paired) {
+    checkPoint(largest,rows,cols);
+    check(Number.isFinite(maximum) && maximum>=0 && maximum<=84,'Invalid path disagreement.');
+  }
+  const methods=new Set();
+  const fits=raw.fits.map(item=>{
+    fields(item,['method','xyz32','gray8']);
+    const {method,xyz32}=item;
+    check((method==='phase'||method==='path')&&!methods.has(method),'Use distinct phase or path methods.');
+    methods.add(method);
+    check(grid===3 || (!paired && method==='phase') || (rows===81 && cols===81),
+      'Four-guide comparisons and path fits require an 81 × 81 chart.');
+    check(Array.isArray(xyz32) && xyz32.length===rows*cols*3,'Missing chart coordinates.');
+    const xyz=new Uint16Array(xyz32.length);
+    for(let i=0; i<xyz.length; i++) {
+      check(integer(xyz32[i],0,(bounds[i%3]-1)*32),'Chart vertex outside the local CT box.');
+      xyz[i]=xyz32[i];
+    }
+    return {method,xyz,gray:decodeGray(item.gray8,(2*cols-1)*(2*rows-1))};
+  });
+  check(Array.isArray(raw.slices)&&integer(raw.slices.length,1,16),'Expected 1 to 16 XY sections.');
+  let previous=-1;
+  const slices=raw.slices.map(item=>{
+    fields(item,['z','gray8','contours']);
+    const {z,contours}=item;
+    check(integer(z,previous+1,depth-1),'Section Z must increase within the local box.');
+    previous=z;
+    check(Array.isArray(contours)&&contours.length===fits.length,'Each fit needs one contour list per slice.');
+    return {z,gray:decodeGray(item.gray8,width*height),
+      contours:contours.map(list=>decodeContour(list,width*height,2*(rows-1)*(cols-1)))};
+  });
+  return {uuid,rows,cols,grid,flags,weak,largest,maximum,width,height,depth,range,fits,slices};
+}
+function vertex(data,i,r,c) {
+  const pos=3*(r*data.cols+c), xyz=data.fits[i].xyz;
+  return [xyz[pos]/32,xyz[pos+1]/32,xyz[pos+2]/32];
+}
+function nearestSlice(slices,z) {
+  let index=0;
+  for(let i=1;i<slices.length;i++)
+    if(Math.abs(slices[i].z-z)<=Math.abs(slices[index].z-z))index=i;
+  return index;
+}
+function chartFace(cols,label) {
+  const cell=Math.floor((label-1)/2);
+  const r=Math.floor(cell/(cols-1)),c=cell%(cols-1);
+  const tl=[r,c],br=[r+1,c+1];
+  return {r,c,vertices:label%2?[tl,[r,c+1],br]:[tl,br,[r+1,c]]};
+}
+function closestVertex(data,i,face,x,y,z) {
+  let best=Infinity,closest=null;
+  for(const [r,c] of face.vertices) {
+    const [u,v,w]=vertex(data,i,r,c);
+    const dist=(x-u)**2+(y-v)**2+(z-w)**2;
+    if(dist<best){best=dist;closest=[r,c]}
+  }
+  return closest;
+}
+// Use the saved labels as recorded. Search the preferred curve first to break
+// exact pixel ties, then the other visible curve. No triangle rasterization here.
+function nearestContour(data,plane,order,x,y,radius) {
+  let best=radius*radius,match=null;
+  const first=Math.max(0,Math.ceil(y-radius))*data.width;
+  const last=Math.min(data.height,Math.floor(y+radius)+1)*data.width;
+  for(const i of order) {
+    const list=data.slices[plane].contours[i];
+    let begin=0,end=list.length/2;
+    while(begin<end) {
+      const mid=Math.floor((begin+end)/2);
+      if(list[2*mid]<first)begin=mid+1;
+      else end=mid;
+    }
+    for(let j=2*begin;j<list.length && list[j]<last;j+=2){
+      const u=list[j]%data.width,v=Math.floor(list[j]/data.width);
+      const distance=(x-u)**2+(y-v)**2;
+      if(distance<best || (!match && distance===best)) {
+        best=distance;
+        match={index:i,x:u,y:v,label:list[j+1]};
+      }
+    }
+  }
+  return match;
+}
+</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,hi));
+const signed=v=>(v<0?'−':v>0?'+':'')+Math.abs(v).toFixed(2);
+const safe=(s,n)=>s.slice(0,n).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'�')+(s.length>n?'…':'');
+const tones=['#5af0ce','#ffbd6c','#e6b7ff'];
+const chars=['A','B'];
+const method=i=>model.fits[i].method==='path'?'Path':'Phase';
+const shown=id=>!clean&&$(id).checked;
+const current=()=>model.slices[plane];
+const point=i=>vertex(model,i,row,col);
+const center=()=>[Math.floor(model.rows/2),Math.floor(model.cols/2)];
+const onPlane=i=>Math.abs(point(i)[2]-current().z)<=.5;
+let model=null, plane=0, row=0, col=0, follow=0, zoom=1, clean=false, hit=null;
+let reader=null, ticket=0, pending=0, flagsPage=0;
+let plotXY=null,plots=[],textures=[],pan={},drag=null;
+const panels=chars.map((letter,i)=>{
+  const card=$('fit-card').content.firstElementChild.cloneNode(true);
+  const title=card.querySelector('h2'),canvas=card.querySelector('canvas'),button=card.querySelector('button');
+  card.classList.add(letter.toLowerCase());
+  card.querySelector('.badge').textContent=letter;
+  canvas.id='flat'+i;
+  button.id='follow'+i;
+  button.onclick=()=>jump([row,col],i,'Following '+letter);
+  $('images').append(card);
+  return {card,title,canvas,button,xyz:card.querySelector('.xyz'),offset:card.querySelector('.offset')};
+});
+
+function screen(w,h){
+  const c=document.createElement('canvas');
+  c.width=w;c.height=h;
+  return c;
+}
+// The native exporter has already applied one shared CT window. Copy its
+// display bytes unchanged. The viewer has no volume reader or interpolation step.
+function grayscale(bytes,w,h){
+  const c=screen(w,h),ctx=c.getContext('2d',{alpha:false});
+  const image=ctx.createImageData(w,h);
+  for(let i=0;i<bytes.length;i++){
+    image.data[4*i]=image.data[4*i+1]=image.data[4*i+2]=bytes[i];
+    image.data[4*i+3]=255;
+  }
+  ctx.putImageData(image,0,0);
+  return c;
+}
+function contourOrder(){
+  const order=[follow,1-follow];
+  return order.filter(i=>i<model.fits.length&&shown('contour'+i));
+}
+// Merge the exported, already ordered hit lists. Coincident pixels have their
+// own color. At small scale keep sparse contours visible with a minimum dot size.
+function drawContours(box){
+  const visible=contourOrder();
+  if(!visible.length)return;
+  const lists=current().contours;
+  const a=visible.includes(0)?lists[0]:[],b=visible.includes(1)?lists[1]:[];
+  const {ctx,scale,w,h}=box;
+  const dense=a.length+b.length>60000;
+  const bitmap=dense?screen(w,h):null;
+  const out=dense?bitmap.getContext('2d'):ctx;
+  let nextA=0,nextB=0,last=-1;
+  const size=Math.max(1.7,scale);
+  while(nextA<a.length||nextB<b.length){
+    const u=a[nextA]??Infinity,v=b[nextB]??Infinity;
+    const k=Math.min(u,v),color=u===v?2:u<v?0:1;
+    if(u===k)nextA+=2;
+    if(v===k)nextB+=2;
+    const x=k%w,y=Math.floor(k/w);
+    if(color!==last){out.fillStyle=tones[color];last=color}
+    if(dense)out.fillRect(x,y,1,1);
+    else out.fillRect(box.x(x)-size/2,box.y(y)-size/2,size,size);
+  }
+  if(dense){
+    ctx.drawImage(bitmap,box.left,box.top,w*scale,h*scale);
+    bitmap.width=bitmap.height=1;
+  }
+}
+
+function paintImage(canvas,texture,focus,peer){
+  const rect=canvas.getBoundingClientRect();
+  const aw=rect.width,ah=rect.height,w=texture.width,h=texture.height;
+  const vw=Math.min(aw,peer?.width??aw),vh=Math.min(ah,peer?.height??ah);
+  if(vw<16||vh<16)return null;
+  const ratio=clamp(window.devicePixelRatio||1,1,3);
+  const rw=Math.round(aw*ratio),rh=Math.round(ah*ratio);
+  if(canvas.width!==rw)canvas.width=rw;
+  if(canvas.height!==rh)canvas.height=rh;
+  const ctx=canvas.getContext('2d');
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  ctx.clearRect(0,0,aw,ah);
+  const scale=zoom*Math.min((vw-12)/w,(vh-12)/h);
+  const pivot=(p,n,d)=>{
+    const half=(d-12)/scale/2;
+    return n<=2*half?(n-1)/2:clamp(p,half-.5,n-half-.5);
+  };
+  const x0=pivot(focus[0],w,vw),y0=pivot(focus[1],h,vh);
+  const left=aw/2-(x0+.5)*scale,top=ah/2-(y0+.5)*scale;
+  ctx.save();
+  ctx.beginPath();ctx.rect((aw-vw)/2,(ah-vh)/2,vw,vh);ctx.clip();
+  ctx.imageSmoothingEnabled=scale*ratio<1;
+  ctx.drawImage(texture,left,top,w*scale,h*scale);
+  return {ctx,w,h,scale,left,top,x0,y0,vw,vh,
+    x:x=>left+(x+.5)*scale,y:y=>top+(y+.5)*scale};
+}
+function marker(box,x,y,color,shape,small=false){
+  const {ctx}=box;
+  ctx.save();ctx.translate(box.x(x),box.y(y));ctx.beginPath();
+  const s=small?3.5:shape===1?10:6;
+  if(shape===1){
+    ctx.moveTo(0,-s);ctx.lineTo(s,0);ctx.lineTo(0,s);ctx.lineTo(-s,0);ctx.closePath();
+  }else if(shape===2){
+    ctx.rect(-s,-s,2*s,2*s);
+  }else{
+    ctx.arc(0,0,s,0,2*Math.PI);
+  }
+  ctx.lineWidth=small?3.4:4.5;ctx.strokeStyle='#071421e6';ctx.stroke();
+  ctx.lineWidth=small?1.5:2;ctx.strokeStyle=color;ctx.stroke();ctx.restore();
+}
+function drawCell(box,face){
+  const {ctx,x,y}=box;
+  ctx.beginPath();
+  face.vertices.forEach(([r,c],j)=>{
+    if(!j)ctx.moveTo(x(2*c),y(2*r));else ctx.lineTo(x(2*c),y(2*r));
+  });
+  ctx.closePath();ctx.fillStyle='#ffeb8b78';ctx.fill();
+  ctx.strokeStyle='#f9edab';ctx.lineWidth=1.5;
+  ctx.strokeRect(x(2*face.c),y(2*face.r),2*box.scale,2*box.scale);
+}
+function eachGuide(draw){
+  const rows=model.grid===3?[0,80,160]:[0,model.rows-1];
+  const cols=model.grid===3?[0,80,160]:[0,model.cols-1];
+  for(const r of rows)for(const c of cols)draw(r,c);
+}
+function repaint(){
+  pending=0;
+  if(!model)return;
+  if(textures[2]?.plane!==plane){
+    const image=grayscale(current().gray,model.width,model.height);
+    textures[2]={image,plane};
+  }
+  const pivot=hit?[hit.x,hit.y]:point(follow);
+  plotXY=paintImage($('xy'),textures[2].image,pan.xy||pivot);
+  const marked=hit&&shown('contour'+hit.index)&&shown('show-point');
+  if(plotXY){
+    drawContours(plotXY);
+    if(shown('guides'))eachGuide((r,c)=>{
+      const [x,y,z]=vertex(model,0,r,c);
+      if(Math.abs(z-current().z)<=.5)marker(plotXY,x,y,'#fff09c',2,true);
+    });
+    if(shown('show-point'))model.fits.forEach((fit,i)=>{
+      if(onPlane(i))marker(plotXY,...point(i).slice(0,2),tones[i],i);
+    });
+    if(marked)marker(plotXY,hit.x,hit.y,'#fff09c',2,true);
+    plotXY.ctx.restore();
+  }
+  plots=model.fits.map((fit,i)=>{
+    const peer=model.fits.length>1?panels[1-i].canvas.getBoundingClientRect():null;
+    const box=paintImage(panels[i].canvas,textures[i],pan.flat||[2*col,2*row],peer);
+    if(!box)return null;
+    if(shown('guides'))eachGuide((r,c)=>marker(box,2*c,2*r,'#fff09c',2,true));
+    if(marked)drawCell(box,hit.face);
+    if(shown('show-point'))marker(box,2*col,2*row,tones[i],i);
+    box.ctx.restore();
+    return box;
+  });
+}
+function schedule(){
+  if(model&&!pending)pending=requestAnimationFrame(repaint);
+}
+function feedback(message){
+  $('hint').textContent=message;
+  $('live').textContent=message+' Row '+row+', column '+col+', slice '+current().z+'. '+
+    model.fits.map((fit,i)=>chars[i]+' '+panels[i].xyz.textContent+' '+panels[i].offset.textContent).join('. ');
+}
+function update(message){
+  const z=current().z;
+  $('row').value=row;$('col').value=col;
+  $('z').value=plane;
+  $('z').setAttribute('aria-valuetext','Local Z '+z+', frame '+(plane+1)+' of '+model.slices.length);
+  $('z-read').textContent='Z '+z;
+  $('position').textContent=(plane+1)+' / '+model.slices.length;
+  $('previous').disabled=plane===0;
+  $('next').disabled=plane===model.slices.length-1;
+  $('slice-title').textContent='Z '+z+' · '+model.width+' × '+model.height;
+  const trace=current().contours.map((line,i)=>chars[i]+' '+(line.length/2).toLocaleString('en-US'));
+  $('trace').textContent=trace.join('   ·   ')+' contour pixels';
+  $('native-read').textContent=hit?
+    chars[hit.index]+' · XY '+hit.x+', '+hit.y+' · Face '+hit.label:
+    'X →   Y ↓   ·   Local voxels';
+  $('xy').setAttribute('aria-label','Native CT, Z '+z+'. '+$('trace').textContent);
+  for(let i=0;i<model.fits.length;i++){
+    const card=panels[i],xyz=point(i),dz=xyz[2]-z;
+    card.button.setAttribute('aria-pressed',String(i===follow));
+    card.xyz.textContent=xyz.map((v,k)=>'XYZ'[k]+' '+v.toFixed(2)).join('  ');
+    card.offset.classList.toggle('far',!onPlane(i));
+    card.offset.textContent='ΔZ '+signed(dz)+' vx · '+(!onPlane(i)?'Off plane':dz===0?'On plane':'Within ½ voxel');
+    card.canvas.setAttribute('aria-label',chars[i]+', '+method(i)+' flattened CT, row '+row+', column '+col);
+  }
+  if(message)feedback(message);
+  schedule();
+}
+function resetPan(){pan={};drag=null}
+function jump(rc,i,reason){
+  if(!model||!rc||!model.fits[i])return;
+  row=clamp(rc[0],0,model.rows-1);col=clamp(rc[1],0,model.cols-1);
+  follow=i;hit=null;resetPan();
+  plane=nearestSlice(model.slices,point(i)[2]);
+  update(reason+' · nearest saved slice to '+chars[i]+' at vertex ['+row+', '+col+'].');
+}
+function setFrame(value){
+  if(!model)return;
+  plane=clamp(value,0,model.slices.length-1);
+  if(hit&&!pan.xy)pan.xy=[hit.x,hit.y];
+  hit=null;
+  update('Slice changed. Vertex ['+row+', '+col+'] stays fixed.');
+}
+function setZoom(value){
+  zoom=value;resetPan();
+  $('images').classList.toggle('zoomed',zoom>1);
+  for(const btn of document.querySelectorAll('.segments button'))
+    btn.setAttribute('aria-pressed',String(+btn.value===zoom));
+  schedule();
+}
+function overlays(){
+  for(const id of ['contour0','contour1','show-point','guides'])$(id).disabled=clean;
+  $('overlap').classList.toggle('dim',!shown('contour0')||!shown('contour1'));
+  $('clean').setAttribute('aria-pressed',String(clean));
+  $('clean').textContent=clean?'Restore overlays':'Hide overlays';
+  schedule();
+}
+function pick(canvas,box,i,x,y){
+  const area=canvas.getBoundingClientRect();
+  if(Math.abs(x-area.width/2)>box.vw/2||Math.abs(y-area.height/2)>box.vh/2)return;
+  const u=(x-box.left)/box.scale-.5,v=(y-box.top)/box.scale-.5;
+  if(u<-.5||v<-.5||u>=box.w-.5||v>=box.h-.5)return;
+  if(i>=0){
+    jump([Math.round(v/2),Math.round(u/2)],i,'Flat '+chars[i]);
+    return;
+  }
+  const visible=contourOrder();
+  if(!visible.length){feedback('Show a contour to link a native pixel to the chart.');return}
+  const radius=Math.max(.71,(matchMedia('(pointer:coarse)').matches?13:7)/box.scale);
+  const match=nearestContour(model,plane,visible,u,v,radius);
+  if(!match){
+    feedback('No nearby visible contour. The selected vertex stays fixed.');
+    return;
+  }
+  const face=chartFace(model.cols,match.label);
+  hit={...match,face};
+  follow=hit.index;
+  [row,col]=closestVertex(model,follow,face,hit.x,hit.y,current().z);
+  resetPan();
+  update(chars[follow]+' contour · cell ['+face.r+', '+face.c+'] at top left. Nearest triangle vertex ['+row+', '+col+'].');
+}
+
+function bind(canvas,i){
+  const key=i<0?'xy':'flat';
+  canvas.setAttribute('aria-keyshortcuts','ArrowLeft ArrowRight ArrowDown ArrowUp PageUp PageDown');
+  canvas.addEventListener('keydown',e=>{
+    if(!model||e.metaKey||e.altKey||e.ctrlKey)return;
+    const step=e.shiftKey?10:1;
+    const delta={ArrowLeft:[0,-step],ArrowRight:[0,step],ArrowUp:[-step,0],ArrowDown:[step,0]}[e.key];
+    if(delta)jump([row+delta[0],col+delta[1]],i<0?follow:i,'Vertex moved');
+    else if(e.key==='Home')jump(center(),i<0?follow:i,'Center');
+    else if(e.key==='PageUp'||e.key==='PageDown')setFrame(plane+(e.key==='PageUp'?1:-1));
+    else return;
+    e.preventDefault();
+  });
+  canvas.addEventListener('pointerdown',e=>{
+    const box=i<0?plotXY:plots[i];
+    if(!model||!box||!e.isPrimary||e.button!==0)return;
+    canvas.focus({preventScroll:true});
+    canvas.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,box,canvas,moved:false};
+  });
+  canvas.addEventListener('pointermove',e=>{
+    if(!drag||drag.id!==e.pointerId||drag.canvas!==canvas)return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(Math.hypot(dx,dy)>4)drag.moved=true;
+    if(zoom>1&&drag.moved){
+      const box=drag.box;
+      pan[key]=[box.x0-dx/box.scale,box.y0-dy/box.scale];
+      schedule();
+    }
+  });
+  canvas.addEventListener('pointerup',e=>{
+    if(!drag||drag.id!==e.pointerId||drag.canvas!==canvas)return;
+    const {box,moved}=drag;drag=null;
+    const rect=canvas.getBoundingClientRect();
+    if(!moved)pick(canvas,box,i,e.clientX-rect.left,e.clientY-rect.top);
+  });
+  for(const name of ['pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>{
+    if(drag?.id===e.pointerId&&drag.canvas===canvas)drag=null;
+  });
+}
+bind($('xy'),-1);
+panels.forEach((card,i)=>bind(card.canvas,i));
+for(const id of ['row','col']){
+  const input=$(id);
+  input.onchange=()=>{
+    if(!model)return;
+    const x=input.valueAsNumber,limit=+(input.max);
+    if(integer(x,0,limit))jump(id==='row'?[x,col]:[row,x],follow,'Vertex selected');
+    else input.value=id==='row'?row:col;
+  };
+  input.onkeydown=e=>{
+    if(e.key==='Enter'||e.key==='Escape'){
+      e.preventDefault();
+      if(e.key==='Escape')input.value=id==='row'?row:col;
+      input.blur();
+    }
+  };
+}
+$('z').oninput=e=>setFrame(+e.target.value);
+$('previous').onclick=()=>setFrame(plane-1);
+$('next').onclick=()=>setFrame(plane+1);
+$('center').onclick=()=>jump(center(),follow,'Center');
+$('weak').onclick=()=>jump(model.weak,follow,'Weak support on saved fit');
+$('largest').onclick=()=>jump(model.largest,follow,'Largest offset difference');
+for(const btn of document.querySelectorAll('.segments button'))btn.onclick=()=>setZoom(+btn.value);
+for(const id of ['contour0','contour1','show-point','guides'])$(id).onchange=overlays;
+$('clean').onclick=()=>{clean=!clean;overlays()};
+$('help').onclick=()=>$('guide').showModal();
+$('close').onclick=()=>$('guide').close();
+if('ResizeObserver' in window){
+  const resize=new ResizeObserver(schedule);
+  for(const c of document.querySelectorAll('canvas'))resize.observe(c);
+}
+window.addEventListener('resize',schedule);
+
+function showFlags(page){
+  const flags=model.flags,count=flags.length;
+  flagsPage=clamp(page,0,Math.max(0,Math.ceil(count/8)-1));
+  const first=flagsPage*8,end=Math.min(count,first+8);
+  $('flags').hidden=!count;
+  $('warning-title').textContent='Export flags ('+count+')';
+  $('flag-count').textContent=(count?count+' flag'+(count===1?'':'s'):'No flags supplied')+' · Review required';
+  $('flag-count').classList.toggle('warn',count>0);
+  $('warnings').replaceChildren();
+  for(let i=first;i<end;i++){
+    const li=document.createElement('li');
+    li.textContent=safe(flags[i],2048).trim()||'(Blank flag)';
+    $('warnings').append(li);
+  }
+  $('warnings').scrollTop=0;
+  $('flag-nav').hidden=count<=8;
+  $('flag-page').textContent=(first+1)+'–'+end+' of '+count;
+  $('flag-prev').disabled=first===0;
+  $('flag-next').disabled=end===count;
+}
+$('flag-prev').onclick=()=>showFlags(flagsPage-1);
+$('flag-next').onclick=()=>showFlags(flagsPage+1);
+function dispose(){
+  if(pending)cancelAnimationFrame(pending);
+  pending=0;plane=row=col=follow=0;hit=null;resetPan();
+  for(const image of textures)if(image){
+    const c=image.image||image;c.width=c.height=1;
+  }
+  textures=[];plots=[];plotXY=null;
+  if(model){
+    for(const fit of model.fits){fit.xyz.fill(0);fit.gray.fill(0)}
+    for(const layer of model.slices){layer.gray.fill(0);for(const line of layer.contours)line.fill(0)}
+  }
+  model=null;
+  for(const c of document.querySelectorAll('canvas')){
+    c.width=c.height=1;
+    c.removeAttribute('aria-label');
+  }
+  for(const panel of panels) {
+    panel.title.textContent=panel.xyz.textContent=panel.offset.textContent='';
+    panel.button.removeAttribute('aria-label');
+  }
+  for(const id of ['uuid','layout','dimensions','flat-size','flag-count','warning-title','flag-page','low','high','gap','name0',
+    'name1','hint','live','native-read','slice-title','trace','position','z-read'])$(id).textContent='';
+  for(const id of ['row','col','z']){
+    $(id).value='';$(id).removeAttribute('max');$(id).removeAttribute('aria-valuetext');
+  }
+  $('warnings').replaceChildren();
+  $('chooser').value='';
+  for(const id of ['low','high'])$(id).removeAttribute('title');
+  $('workspace').hidden=true;
+}
+function showSections(data,focus){
+  dispose();
+  model=data;
+  const paired=model.fits.length===2;
+  $('uuid').textContent=safe(model.uuid,256);
+  $('layout').textContent=(model.grid===3?'Nine guides':'Four corners')+' · '+model.rows+' × '+model.cols;
+  $('dimensions').textContent='Box '+model.width+' × '+model.height+' × '+model.depth+' vx';
+  $('flat-size').textContent='Flattened CT '+(2*model.cols-1)+' × '+(2*model.rows-1)+' px';
+  // Keep the full window available even when both ends round to the same value.
+  const short=model.range.map(x=>String(Number(x.toFixed(2))));
+  for(const [i,id] of ['low','high'].entries()){
+    $(id).title=String(model.range[i]);
+    $(id).textContent=short[0]===short[1]?$(id).title:short[i];
+  }
+  $('gap').textContent=paired?'Max gap '+(model.maximum>0&&model.maximum<.005?'<0.01':model.maximum.toFixed(2))+' vx':'';
+  $('images').classList.toggle('solo',!paired);
+  for(const id of ['largest','other-legend','overlap','gap'])$(id).hidden=!paired;
+  $('jumps').querySelector('.line').classList.toggle('single',!paired);
+  $('flags').open=model.flags.length>0;
+  showFlags(0);
+  $('row').max=model.rows-1;$('col').max=model.cols-1;
+  $('z').max=model.slices.length-1;$('z').disabled=model.slices.length===1;
+  panels.forEach((card,i)=>{
+    const fit=model.fits[i];
+    card.card.hidden=!fit;
+    if(!fit)return;
+    const title=(i?'Compare':'Saved')+' · '+method(i);
+    card.title.textContent=title;
+    $('name'+i).textContent=chars[i]+' '+method(i);
+    card.button.setAttribute('aria-label','Follow '+title+' in Z');
+    textures[i]=grayscale(fit.gray,2*model.cols-1,2*model.rows-1);
+  });
+  clean=false;
+  for(const id of ['contour0','contour1','show-point'])$(id).checked=true;
+  $('guides').checked=false;
+  $('landing').hidden=$('notice').hidden=true;
+  $('workspace').hidden=$('clear').hidden=document.querySelector('header .open').hidden=false;
+  overlays();setZoom(1);
+  jump(center(),0,'Center');
+  if(focus)$('workspace').focus({preventScroll:true});
+}
+function cancelRead(){
+  ++ticket;
+  const old=reader;reader=null;
+  if(old)old.abort();
+  $('busy').hidden=true;
+}
+function clear(focus){
+  cancelRead();dispose();
+  $('notice').textContent='';$('notice').hidden=true;
+  $('clear').hidden=document.querySelector('header .open').hidden=true;
+  $('landing').hidden=false;
+  if(focus)document.querySelector('#landing .open').focus();
+}
+function problem(message){
+  $('notice').textContent=message+(model?' The previous view is unchanged.':'');
+  $('notice').hidden=false;
+}
+function openFiles(files){
+  if(!files?.length)return;
+  cancelRead();
+  $('notice').hidden=true;
+  if(files.length!==1)return problem('Choose one section export at a time.');
+  const file=files[0];
+  if(!/\.json$/i.test(file.name))return problem('Choose a file ending in .json.');
+  if(!(file.size>0&&file.size<=FILE_LIMIT))return problem('Choose a nonempty export up to 48 MiB.');
+  const focus=document.activeElement,active=new FileReader(),id=ticket;
+  reader=active;$('busy').hidden=false;
+  active.onerror=active.onabort=()=>{
+    if(ticket!==id)return;
+    reader=null;$('busy').hidden=true;
+    problem('Unable to read the selected file.');
+  };
+  active.onload=()=>{
+    if(ticket!==id)return;
+    reader=null;$('busy').hidden=true;
+    let data;
+    try{
+      check(active.result.byteLength===file.size,'The selected file changed during reading.');
+      const text=new TextDecoder('utf-8',{fatal:true}).decode(active.result);
+      data=readSections(JSON.parse(text));
+    }catch(error){
+      problem(error instanceof SectionError?error.message:'Expected a complete UTF-8 JSON file.');
+      return;
+    }
+    showSections(data,document.activeElement===focus);
+  };
+  active.readAsArrayBuffer(file);
+}
+for(const button of document.querySelectorAll('.open'))button.onclick=()=>$('chooser').click();
+$('chooser').onchange=e=>{openFiles(e.target.files);e.target.value=''};
+$('cancel').onclick=cancelRead;
+$('clear').onclick=()=>clear(true);
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&reader)cancelRead()});
+window.addEventListener('pagehide',()=>clear(false));
+let nesting=0;
+window.addEventListener('dragenter',e=>{
+  e.preventDefault();
+  if(Array.from(e.dataTransfer?.types||[]).includes('Files')){nesting++;$('drop').hidden=false}
+});
+window.addEventListener('dragleave',e=>{
+  e.preventDefault();
+  nesting=Math.max(0,nesting-1);if(!nesting)$('drop').hidden=true;
+});
+window.addEventListener('dragover',e=>{e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='copy'});
+for(const event of ['drop','dragend'])window.addEventListener(event,e=>{
+  e.preventDefault();nesting=0;$('drop').hidden=true;
+  if(event==='drop')openFiles(e.dataTransfer?.files);
+});
+</script>
+</body>
+</html>

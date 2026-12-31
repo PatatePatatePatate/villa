@@ -5,7 +5,7 @@ function(vc_add_corner_app)
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     add_executable(vc_surface_from_corners
         "${src}/../vc_surface_from_corners.cpp" "${src}/CornerPoints.cpp"
-        "${src}/CornerPhase.cpp" "${src}/CornerSurface.cpp")
+        "${src}/CornerPhase.cpp" "${src}/CornerSurface.cpp" "${src}/CornerSections.cpp")
     target_link_libraries(vc_surface_from_corners PRIVATE
         vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core Boost::program_options)
 endfunction()
@@ -21,8 +21,10 @@ function(vc_add_corner_tests)
         SOURCES "${tests}/test_corner_phase.cpp" "${src}/CornerPhase.cpp"
         INCLUDES "${src}"
         LIBS doctest::doctest opencv_core)
-    vc_add_test(NAME test_corner_surface
-        SOURCES "${tests}/test_corner_surface.cpp" "${src}/CornerSurface.cpp" "${src}/CornerPhase.cpp"
-        INCLUDES "${src}"
-        LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
+    foreach(target test_corner_surface test_corner_sections)
+        vc_add_test(NAME ${target}
+            SOURCES "${tests}/${target}.cpp" "${src}/CornerSurface.cpp" "${src}/CornerPhase.cpp" "${src}/CornerSections.cpp"
+            INCLUDES "${src}"
+            LIBS doctest::doctest vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core)
+    endforeach()
 endfunction()

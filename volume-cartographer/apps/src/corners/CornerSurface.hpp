@@ -24,6 +24,7 @@ struct CornerOptions {
     bool allowSparse = false;
     bool pathConsensus = false; // Save the path-corrected field instead of phase.
     bool comparePaths = false;  // Also inspect the other estimator on the same samples.
+    bool sections = false;      // Local XY slices and flattened CT in the same window.
 };
 
 struct CornerVolume {
@@ -43,6 +44,7 @@ struct CornerInspection {
     std::vector<std::uint8_t> m7;
     std::vector<std::uint8_t> ct;
     std::vector<float> alternativeOffsets; // Optional overlay only, never a second output.
+    nlohmann::json sections; // Null unless requested. The writer attaches the new surface UUID.
 };
 
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromCorners(

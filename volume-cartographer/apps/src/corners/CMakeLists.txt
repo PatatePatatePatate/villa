@@ -1,4 +1,4 @@
-# Optional CPU build of the surface proposal tool and its three test targets.
+# Optional CPU build of the surface proposal tool and its test targets.
 cmake_minimum_required(VERSION 3.28)
 project(vc_corner_tools LANGUAGES C CXX)
 

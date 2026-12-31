@@ -28,7 +28,7 @@ void requireOutside(const fs::path& input, const fs::path& dest)
         throw std::invalid_argument("keep the output outside each input array");
 }
 
-void saveInspection(const fs::path& folder, const vc::snap::CornerInspection& review,
+void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
                     vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
 {
     // Keep absolute coordinates and point IDs in tifxyz only. The profile
@@ -53,6 +53,13 @@ void saveInspection(const fs::path& folder, const vc::snap::CornerInspection& re
         // The writer assigns the UUID when materializing a new surface.
         result["surface_uuid"] = surface.metadata().uuid;
         vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
+        if (!review.sections.is_null()) {
+            review.sections["surface_uuid"] = surface.metadata().uuid;
+            const auto bytes = review.sections.dump();
+            if (bytes.size() > 48 * 1024 * 1024)
+                throw std::runtime_error("the CT review is too large for the section viewer");
+            vcr::zarr::atomicWrite(stage / "sections.json", bytes, vcr::zarr::Durability::Fsync);
+        }
         vcr::files::publishPath(stage, folder, false);
     } catch (...) {
         std::error_code ignored;
@@ -90,6 +97,7 @@ int main(int argc, char** argv)
         ("output,o", po::value(&output), "New tifxyz directory outside the M7 array")
         ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json")
         ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
+        ("sections", po::bool_switch(&options.sections), "Add registered CT slices and flattened images to --review")
         ("dry-run", po::bool_switch(&dryRun), "Print diagnostics without writing a surface");
     try {
         po::variables_map args;
@@ -104,6 +112,8 @@ int main(int argc, char** argv)
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
         if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
+        if (options.sections && (review.empty() || !args.count("ct")))
+            throw std::invalid_argument("--sections requires --review and --ct");
         if (options.comparePaths && review.empty())
             throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
@@ -162,7 +172,7 @@ int main(int argc, char** argv)
                 vcr::tifxyz::write(target, surface, settings);
             } else {
                 saveInspection(target, profile, surface, settings);
-                std::cerr << "Keep the local review profiles private.\n";
+                std::cerr << "Keep the local review and any CT sections private.\n";
             }
             std::cerr << "Saved surface UUID " << surface.metadata().uuid << '\n';
         }

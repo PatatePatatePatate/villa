@@ -14,7 +14,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its three test targets alone, use the smaller build.
+For the command and its four test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -37,8 +37,8 @@ the following targets.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
-  test_corner_phase test_corner_points test_corner_surface
-ctest --test-dir build -R '^test_corner_(phase|points|surface)$' --output-on-failure
+  test_corner_phase test_corner_points test_corner_surface test_corner_sections
+ctest --test-dir build -R '^test_corner_(phase|points|surface|sections)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -208,6 +208,66 @@ the entire patch, trimming 0.5% at each end with a full-range fallback.
 CT readings are display values from 0 to 255. M7 uses its original 0 to
 255 scale, shown as 0 to 1. If CT has no measurable contrast, check the
 input and its registration. Omit `--ct` for an M7-only view.
+
+### Check native XY slices beside the flattened sheet
+
+Add `--sections` to a review with registered CT to write a third local
+file, `sections.json`. Use the same volume ID and points as in the
+profile review. For a side-by-side comparison on the four-guide grid, run
+
+```sh
+build-corners/bin/vc_surface_from_corners \
+  --points points.json --ids 41 13 77 5 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --rows 81 --cols 81 --m7 /path/to/level-zero-prediction.zarr \
+  --ct /path/to/level-zero-scan.zarr --review linked-review \
+  --compare-paths --sections
+```
+
+Open the [CT section inspector](../scripts/inspect_sections.html) locally,
+choose `linked-review/sections.json` and check the surface UUID. Keep this
+file private. It contains actual CT intensities and relative geometry.
+The command stages all requested files together. It leaves the proposal
+and its diagnostics unchanged. Omit `--compare-paths` for a single fit,
+including on rectangular grids. The same viewer accepts nine-guide exports.
+
+1. Choose **Weak support** or **Max gap** and inspect the layer between its
+   neighbors on the left. Step through the saved Z slices. Toggle the
+   colored contours or choose **Hide overlays** to see the CT underneath.
+2. Select a contour pixel to highlight the contributing chart cell on both
+   flattened images. The probe picks a nearby vertex of that triangle.
+   The first image follows the saved surface. The second, when present,
+   follows the comparison. Look for fiber continuity and abrupt layer jumps.
+3. Pick a flattened point to inspect the nearest chart vertex. **Follow Z**
+   chooses the fit that selects a slice. ΔZ is the vertex's Z minus the
+   displayed slice's Z. Beyond half a voxel the XY point disappears. The
+   viewer includes only selected slices. Open the source in VC3D to inspect
+   missing depths or to follow the sheet outside the crop.
+
+The CT viewer shows **zero-based** chart rows and columns, like the JSON
+diagnostics. Add one to each index to find the point in the profile viewer.
+World coordinates stay in the local tifxyz. The cursor uses positions
+relative to the crop at 1/32 voxel for navigation only.
+
+The left panel samples integer voxel centers on the native XY lattice,
+with X right and Y down. The Z choices include the nearest slices at the
+center, weak point and largest difference where available, neighbors on
+the saved fit and three slices across the fitted Z range. Duplicate depths
+collapse. The two flattened images sample CT by trilinear interpolation
+on bilinear patches at half-grid steps, with even rows and columns at the
+original mesh vertices. Flattening changes distances and aspect. All images
+share the same window as the CT profiles, including the comparison.
+
+Contour pixels use the reader's ordered triangle rasterizer. The diagonal
+runs from top left to bottom right. The last face wins within a fit.
+Coplanar faces can show their edges. Pixel rounding, triangulation and
+bilinear sampling can disagree locally. An empty contour alone is not
+evidence of a missing layer. These views cannot certify winding identity.
+
+Each crop axis is limited to 1,152 voxels, with native voxel indices below
+2²⁴ for exact integer coordinates. The export accepts at most 800,000
+contour pixels across fits and slices, and the viewer accepts up to 48 MiB.
+Use a smaller patch or omit `--sections` if these limits are reached.
 
 ### Compare the two proposed paths
 

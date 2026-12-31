@@ -1,0 +1,286 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+#include "CornerSurface.hpp"
+#include "support/TempDir.hpp"
+
+#include <vc_reader/sampling.hpp>
+#include <vc_reader/zarr_write.hpp>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <vector>
+
+namespace {
+using namespace vc::snap;
+using Json = nlohmann::json;
+using Surface = vcr::tifxyz::Surface;
+
+// Knots fall on even X and Y. Bright odd columns and rows make interpolation
+// of vertex intensities visibly different from sampling CT at the midpoints.
+int raw(int x, int y, int z)
+{
+    return 1000 + (911 * x + 2999 * y + 4051 * z) % 31000 + 14000 * (x % 2) + 6000 * (y % 2);
+}
+
+struct Scan {
+    vc::test::TempDir tmp{"corner_sections"};
+    int nx, ny;
+    CornerOptions options;
+    CornerCoordinates corners;
+    CornerVolume m7, ct;
+
+    template<class T>
+    CornerVolume volume(const char* name, auto sample, bool missing = false) const
+    {
+        const auto dir = tmp.path / name;
+        vcr::zarr::CreateOptions cfg;
+        cfg.shape = cfg.chunks = {96, ny, nx};
+        cfg.compressor = "none";
+        cfg.dtype = sizeof(T) == 1 ? "|u1" : "<u2";
+        auto writer = vcr::zarr::Writer::create(dir / "0", cfg);
+        if (!missing) {
+            std::vector<T> data(96 * ny * nx);
+            for (int z = 0; z < 96; ++z)
+                for (int y = 0; y < ny; ++y)
+                    for (int x = 0; x < nx; ++x)
+                        data[(z * ny + y) * nx + x] = static_cast<T>(sample(x, y, z));
+            writer.writeChunk({0, 0, 0}, reinterpret_cast<const std::uint8_t*>(data.data()),
+                              data.size() * sizeof(T));
+        }
+        return openCornerVolume(dir, options.volumeUuid);
+    }
+
+    Scan(int rows, int cols) : nx(2 * cols + 16), ny(2 * rows + 12)
+    {
+        options.volumeUuid = "synthetic";
+        const double right = 8 + 2 * (cols - 1), bottom = 6 + 2 * (rows - 1);
+        corners = {{{8, 6, 48}, {right, 6, 48}, {8, bottom, 48}, {right, bottom, 48}}};
+        m7 = volume<std::uint8_t>("m7.zarr", [](int x, int y, int z) {
+            // A curved layer with several non-coplanar Z intersections.
+            const int dx = x - 76, dy = y - 85;
+            const double layer = 48 + std::max(0., 8. - (dx * dx + dy * dy) / 610.);
+            return std::lround(255 * std::max(0., 1. - std::abs(z - layer) / 2));
+        });
+        ct = volume<std::uint16_t>("ct.zarr", raw);
+    }
+
+    Surface fit(CornerInspection& review) const
+    {
+        return surfaceFromCorners(corners, *m7.array, options, &review, ct.array.get());
+    }
+};
+
+void checkPixels(const Json& image, const Json& window, int width, int height, auto sample)
+{
+    const auto& hex = image.at("gray8").get_ref<const std::string&>();
+    REQUIRE(hex.size() == std::size_t(2 * width * height));
+    const auto lo = window.at(0).get<float>(), hi = window.at(1).get<float>();
+    REQUIRE(hi > lo);
+    for (int i = 0; i < width * height; ++i) {
+        const char* p = hex.data() + 2 * i;
+        unsigned value = 0;
+        const auto decoded = std::from_chars(p, p + 2, value, 16);
+        REQUIRE(decoded.ec == std::errc{});
+        REQUIRE(decoded.ptr == p + 2);
+        const float u = (sample(i % width, i / width) - lo) / (hi - lo);
+        const float expected = 255 * std::clamp(u, 0.f, 1.f);
+        // Allow half a gray level for rounding plus 0.05 for subvoxel float drift.
+        REQUIRE_MESSAGE(std::abs(float(value) - expected) <= .55f,
+                        "pixel " << i << " expected " << expected << " got " << value);
+    }
+}
+
+void checkFit(const Json& sections, int index, const char* method, const Surface& surface)
+{
+    const int rows = static_cast<int>(surface.rows()), cols = static_cast<int>(surface.cols());
+    const auto& fit = sections.at("fits").at(index);
+    REQUIRE(fit.at("method") == method);
+    const auto& units = fit.at("xyz32");
+    auto xyz = surface.xyz();
+    REQUIRE(units.size() == xyz.size());
+    const auto width = sections.at("width").get<int>(), height = sections.at("height").get<int>();
+    const int depth = sections.at("depth").get<int>();
+    const std::array<int, 3> dims{width, height, depth};
+    // Recover the common local origin from the locked top-left vertex. Tiny
+    // scaffold roundoff can move a floor/ceil boundary by one native voxel.
+    std::array<int, 3> origin{8, 6, 48};
+    const std::array<int, 3> first{8, 6, 4}, last{8 + 2 * (cols - 1), 6 + 2 * (rows - 1), 92};
+    for (int a = 0; a < 3; ++a) {
+        const int pinned = sections.at("fits").at(0).at("xyz32").at(a).get<int>();
+        REQUIRE(pinned % 32 == 0);
+        origin[a] -= pinned / 32;
+        REQUIRE(dims[a] >= 1);
+        REQUIRE(dims[a] <= 1152);
+        REQUIRE((origin[a] >= first[a] - 1 && origin[a] <= first[a]));
+        const int end = origin[a] + dims[a] - 1;
+        REQUIRE((end >= last[a] && end <= last[a] + 1));
+    }
+    for (std::size_t i = 0; i < xyz.size(); ++i) {
+        xyz[i] -= origin[i % 3];
+        REQUIRE(units.at(i).is_number_integer());
+        const int q = units.at(i).get<int>();
+        REQUIRE(q >= 0);
+        REQUIRE(q <= 32 * (dims[i % 3] - 1));
+        REQUIRE(std::abs(q - 32 * xyz[i]) <= .5f);
+    }
+
+    // Integer XY at every half-grid sample reduces trilinear CT to linear Z.
+    // Evaluate Z on the unquantized surface, including all odd/odd cell centers.
+    checkPixels(fit, sections.at("window"), 2 * cols - 1, 2 * rows - 1, [&](int x, int y) {
+        const auto z = [&](int r, int c) { return surface.xyz()[3 * (r * cols + c) + 2]; };
+        const int l = x / 2, r = (x + 1) / 2, t = y / 2, b = (y + 1) / 2;
+        const float h = (z(t, l) + z(t, r) + z(b, l) + z(b, r)) / 4;
+        const int k = static_cast<int>(std::floor(h));
+        return std::lerp(float(raw(8 + x, 6 + y, k)), float(raw(8 + x, 6 + y, k + 1)), h - k);
+    });
+
+    // Rasterize the actual returned tifxyz geometry independently of xyz32.
+    std::vector<std::int32_t> faces;
+    for (int r = 0; r < rows - 1; ++r)
+        for (int c = 0; c < cols - 1; ++c) {
+            const int i = r * cols + c;
+            faces.insert(faces.end(), {i, i + 1, i + cols + 1, i, i + cols + 1, i + cols});
+        }
+    std::vector<std::uint16_t> labels(faces.size() / 3), pixels(width * height);
+    std::iota(labels.begin(), labels.end(), 1);
+    const vcr::geometry::MeshSlice mesh{xyz.data(), faces.data(), labels.data(), xyz.size() / 3, labels.size()};
+    const auto& slices = sections.at("slices");
+    REQUIRE(slices.is_array());
+    REQUIRE(slices.size() <= 16);
+    std::set<int> planes;
+    bool sawContour = false;
+    for (const auto& slice : slices) {
+        const int z = slice.at("z").get<int>();
+        REQUIRE(z >= 0);
+        REQUIRE(z < depth);
+        if (!planes.empty()) REQUIRE(z > *planes.rbegin());
+        planes.insert(z);
+        if (index == 0)
+            checkPixels(slice, sections.at("window"), width, height, [&](int x, int y) {
+                return raw(x + origin[0], y + origin[1], z + origin[2]);
+            });
+        vcr::geometry::raster_slice(-1, mesh, z, {width, height, pixels.data()});
+        std::vector<int> expected;
+        for (int i = 0; i < width * height; ++i)
+            if (pixels[i]) expected.insert(expected.end(), {i, pixels[i]});
+        sawContour |= !expected.empty();
+        REQUIRE(slice.at("contours").size() == sections.at("fits").size());
+        REQUIRE(slice.at("contours").at(index) == expected);
+    }
+    CHECK(sawContour);
+    const auto landmark = [&](int r, int c) {
+        REQUIRE((r >= 0 && r < rows && c >= 0 && c < cols));
+        const int z = static_cast<int>(std::lround(xyz[3 * (r * cols + c) + 2]));
+        CHECK(planes.contains(z));
+        if (index == 0 && z > 0) CHECK(planes.contains(z - 1));
+        if (index == 0 && z + 1 < depth) CHECK(planes.contains(z + 1));
+    };
+    landmark(rows / 2, cols / 2);
+    for (const char* key : {"weak_support_cell", "path_disagreement_cell"})
+        if (sections.contains(key)) landmark(sections.at(key).at(0).get<int>(), sections.at(key).at(1).get<int>());
+}
+
+void checkReview(const CornerInspection& review, const Surface& saved, const char* method,
+                 const Surface* alternative = nullptr)
+{
+    const auto& s = review.sections;
+    const auto& meta = saved.metadata().extra.at("corner_fit");
+    REQUIRE(s.at("format") == "vc-ct-sections-v1");
+    CHECK_FALSE(s.contains("surface_uuid")); // Assigned by the CLI after saving.
+    CHECK(s.size() == (alternative ? 14u : 12u));
+    CHECK(s.at("rows") == saved.rows());
+    CHECK(s.at("cols") == saved.cols());
+    CHECK(s.at("guide_grid") == 2);
+    CHECK(s.at("flags") == meta.at("flags"));
+    CHECK(s.at("weak_support_cell") == meta.at("weak_support_cell"));
+    REQUIRE(s.at("fits").size() == (alternative ? 2u : 1u));
+    for (const char* key : {"path_disagreement_cell", "max_path_disagreement"}) {
+        if (alternative) CHECK(s.at(key) == meta.at(key));
+        else CHECK_FALSE(s.contains(key));
+    }
+
+    // The common normal profiles are independent of the selected estimator.
+    // Their 0.5% tails have no bright odd-X/odd-Y voxels from the XY slices.
+    std::vector<int> samples;
+    for (int r = 0; r < saved.rows(); ++r)
+        for (int c = 0; c < saved.cols(); ++c)
+            for (int z = 4; z <= 92; ++z) samples.push_back(raw(8 + 2 * c, 6 + 2 * r, z));
+    REQUIRE(review.ct.size() == samples.size());
+    std::sort(samples.begin(), samples.end());
+    const auto tail = samples.size() / 200;
+    REQUIRE(s.at("window").size() == 2);
+    // The analytic profile coordinates ignore float interpolation roundoff.
+    CHECK(std::abs(s.at("window").at(0).get<double>() - samples[tail]) < 2);
+    CHECK(std::abs(s.at("window").at(1).get<double>() - samples[samples.size() - tail - 1]) < 2);
+    checkFit(s, 0, method, saved);
+    if (alternative) checkFit(s, 1, std::string(method) == "phase" ? "path" : "phase", *alternative);
+}
+} // namespace
+
+TEST_CASE("CT sections preserve the rectangular phase surface, review and native intensities")
+{
+    Scan scan(23, 30);
+    CornerInspection review;
+    CHECK(review.sections.is_null());
+    const auto original = scan.fit(review);
+    CHECK(review.sections.is_null());
+    const auto profiles = review.ct;
+    scan.options.sections = true;
+    const auto saved = scan.fit(review);
+    CHECK(saved.xyz() == original.xyz());
+    CHECK(saved.metadata().extra == original.metadata().extra);
+    CHECK(review.ct == profiles);
+    checkReview(review, saved, "phase");
+    scan.options.sections = false;
+    (void)scan.fit(review);
+    CHECK(review.sections.is_null()); // Reuse must not leak the previous CT sections.
+}
+
+TEST_CASE("Changing the saved estimator swaps both CT images and contour labels")
+{
+    Scan scan(81, 81);
+    scan.options.sections = true;
+    scan.options.comparePaths = true;
+    CornerInspection phase, path;
+    const auto a = scan.fit(phase);
+    scan.options.pathConsensus = true;
+    const auto b = scan.fit(path);
+    REQUIRE(a.xyz() != b.xyz());
+    CHECK(phase.ct == path.ct);
+    CHECK(phase.sections.at("window") == path.sections.at("window"));
+    checkReview(phase, a, "phase", &b);
+    checkReview(path, b, "path", &a);
+
+    scan.options.comparePaths = false;
+    const auto single = scan.fit(path);
+    CHECK(single.xyz() == b.xyz());
+    checkReview(path, single, "path");
+}
+
+TEST_CASE("CT section requests need inspection and a complete registered scan with contrast")
+{
+    Scan scan(23, 30);
+    scan.options.sections = true;
+    CornerInspection review;
+    const auto& m7 = *scan.m7.array;
+    const auto& c = scan.corners;
+    const auto& o = scan.options;
+    CHECK_THROWS_AS((void)surfaceFromCorners(c, m7, o, &review), std::invalid_argument);
+    CHECK_THROWS_AS((void)surfaceFromCorners(c, m7, o, nullptr, scan.ct.array.get()), std::invalid_argument);
+    scan.ct.array->placement.offset[1] = 1;
+    CHECK_THROWS_AS((void)scan.fit(review), std::invalid_argument);
+    scan.ct = scan.volume<std::uint8_t>("flat.zarr", [](int, int, int) { return 127; });
+    CHECK_THROWS_AS((void)scan.fit(review), std::invalid_argument);
+    scan.options.allowSparse = true; // Applies to M7 only.
+    scan.ct = scan.volume<std::uint16_t>("absent.zarr", raw, true);
+    CHECK_THROWS_AS((void)scan.fit(review), std::runtime_error);
+    CHECK(review.sections.is_null());
+}

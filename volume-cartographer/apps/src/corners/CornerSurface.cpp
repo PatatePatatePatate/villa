@@ -2,6 +2,7 @@
 #include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
 #include "CornerReview.hpp"
+#include "CornerSections.hpp"
 
 #include <opencv2/core.hpp>
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
@@ -132,19 +133,12 @@ void checkVolume(const vcr::zarr::OpenedArray& volume, bool ct)
         throw std::invalid_argument("sample grid does not match the stored array");
 }
 
-void checkDecode(const vcr::zarr::OpenedArray& volume, const char* channel)
-{
-    // The reader can substitute fill for a damaged chunk. That is never
-    // intentional sparsity, even when the caller allows absent chunks.
-    if (volume.array->stats().corrupt.load())
-        throw std::runtime_error(std::string("damaged ") + channel + " chunk: " + volume.array->last_corrupt_chunk());
-}
-
 // Zarr legitimately represents an absent chunk by fill. For a local subset
 // that can also mean an incomplete download. Require the whole bounding
 // box of the trilinear footprint unless the user declares intentional sparsity.
-void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool allowSparse, const char* channel)
+section::Box checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool allowSparse, const char* channel)
 {
+    section::Box box;
     std::array<std::int64_t, 3> lo{}, hi{};
     for (int d = 0; d < 3; ++d) {
         double lower = std::numeric_limits<double>::infinity(), upper = -lower;
@@ -157,18 +151,21 @@ void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool
             throw std::out_of_range("the complete normal search must be inside the volume");
         }
         const auto chunk = volume.meta.chunks[d];
-        lo[d] = static_cast<std::int64_t>(std::floor(lower)) / chunk;
-        hi[d] = static_cast<std::int64_t>(std::ceil(upper)) / chunk;
+        box.first[2 - d] = static_cast<std::int64_t>(std::floor(lower));
+        box.last[2 - d] = static_cast<std::int64_t>(std::ceil(upper));
+        lo[d] = box.first[2 - d] / chunk;
+        hi[d] = box.last[2 - d] / chunk;
     }
-    if (allowSparse) return;
+    if (allowSparse) return box;
     for (auto z = lo[0]; z <= hi[0]; ++z)
         for (auto y = lo[1]; y <= hi[1]; ++y)
             for (auto x = lo[2]; x <= hi[2]; ++x)
                 if (!volume.array->chunk({z, y, x})) {
-                    checkDecode(volume, channel);
+                    section::checkDecode(volume, channel);
                     throw std::runtime_error(std::string("missing ") + channel + " chunk at ZYX " + std::to_string(z) + "," +
                         std::to_string(y) + "," + std::to_string(x) + " in the search box");
                 }
+    return box;
 }
 
 std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& volume, const char* channel)
@@ -179,57 +176,8 @@ std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& vo
     request.offsets.resize(layers);
     for (int k = 0; k < layers; ++k) request.offsets[k] = static_cast<float>(k - radius);
     const vcr::grid::Points grid{chart.xyz.data(), chart.normals.data(), chart.cols, chart.rows};
-    const auto result = vcr::grid::sample(grid, request);
-    checkDecode(volume, channel);
-    const int count = chart.rows * chart.cols;
-    if (result.inside.size() != std::size_t(count) ||
-        std::find(result.inside.begin(), result.inside.end(), 0) != result.inside.end()) {
-        throw std::out_of_range("missing or out-of-volume sample");
-    }
-    const float fullScale = volume.meta.type.itemsize == 1 ? 255.f : 65535.f;
-    std::vector<float> stack(count * layers);
-    // At saturation the float trilinear sum can exceed the type limit by a few
-    // ulps. Only trim numerical noise, keeping non-finite samples invalid.
-    if (result.values.size() != stack.size())
-        throw std::runtime_error("incomplete sample stack");
-    for (int k = 0; k < layers; ++k) {
-        for (int i = 0; i < count; ++i) {
-            const float s = result.values[k * count + i] / fullScale;
-            if (!(s >= -1e-6f && s <= 1.0f + 1e-6f))
-                throw std::runtime_error("interpolation outside the unsigned sample range");
-            stack[i * layers + k] = std::clamp(s, 0.0f, 1.0f);
-        }
-    }
-    return stack;
-}
-
-std::vector<std::uint8_t> displayBytes(const std::vector<float>& input, bool window)
-{
-    // One window for the whole CT patch keeps brightness comparable across
-    // sections. For the M7 display always use the full probability range.
-    float lo = 0.f, hi = 1.f;
-    if (window) {
-        auto sorted = input;
-        const auto tail = sorted.size() / 200;
-        std::nth_element(sorted.begin(), sorted.begin() + tail, sorted.end());
-        lo = sorted[tail];
-        std::nth_element(sorted.begin(), sorted.end() - tail - 1, sorted.end());
-        hi = sorted[sorted.size() - tail - 1];
-        // A constant volume can still acquire a few ulps of interpolation
-        // noise. Never stretch this into a high-contrast false structure.
-        constexpr float minSpan = 8 * std::numeric_limits<float>::epsilon();
-        if (hi - lo <= minSpan) {
-            const auto extrema = std::minmax_element(input.begin(), input.end());
-            lo = *extrema.first;
-            hi = *extrema.second;
-        }
-        if (hi - lo <= minSpan) throw std::invalid_argument("no contrast in the CT search volume");
-    }
-    std::vector<std::uint8_t> output(input.size());
-    std::transform(input.begin(), input.end(), output.begin(), [lo, hi](float x) {
-        return static_cast<std::uint8_t>(std::lround(255 * std::clamp((x - lo) / (hi - lo), 0.f, 1.f)));
-    });
-    return output;
+    return section::checkedSamples(vcr::grid::sample(grid, request), volume, channel,
+                                   chart.rows * chart.cols, layers);
 }
 
 // Test the two triangles on each diagonal against the corresponding
@@ -366,6 +314,8 @@ vcr::tifxyz::Surface fitSurface(
     const std::array<std::array<double, 3>, N>& anchors, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
+    if (options.sections && (!ct || !inspection))
+        throw std::invalid_argument("CT sections require a review and a registered CT volume");
     if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
     checkVolume(m7, false);
     if (ct) {
@@ -428,13 +378,15 @@ vcr::tifxyz::Surface fitSurface(
     double totalDifference = 0;
     double maxDifference = 0;
     int peak = 0;
+    const auto diagnostics = cornerReview(h, w, stack, offsets);
     if (inspection) {
         CornerInspection review;
+        std::vector<float> other;
         review.offsets = offsets;
         if (options.comparePaths) {
             // Keep the saved fit, flags and priority independent of the overlay.
             review.alternativeOffsets = solve(!options.pathConsensus);
-            auto other = chart.xyz;
+            other = chart.xyz;
             for (int i = 0; i < h * w; ++i) {
                 const float dz = review.alternativeOffsets[i];
                 if (!(std::abs(dz) <= radius - 2) ||
@@ -450,14 +402,26 @@ vcr::tifxyz::Surface fitSurface(
             }
             checkFaces(chart, other);
         }
-        review.m7 = displayBytes(stack, false);
+        review.m7 = section::displayBytes(stack);
         if (ct) {
-            checkSupport(chart, *ct, false, "CT");
-            review.ct = displayBytes(profiles(chart, *ct, "CT"), true);
+            const auto box = checkSupport(chart, *ct, false, "CT");
+            const auto samples = profiles(chart, *ct, "CT");
+            const auto window = section::ctWindow(samples);
+            review.ct = section::displayBytes(samples, window);
+            if (options.sections) {
+                const section::Selection view{h, w, diagnostics.weakCell, peak, options.pathConsensus};
+                auto& packet = review.sections;
+                packet = section::render(*ct, box, window, view, xyz, other);
+                packet["flags"] = flags;
+                packet["guide_grid"] = side;
+                if (options.comparePaths) {
+                    packet["path_disagreement_cell"] = {peak / w, peak % w};
+                    packet["max_path_disagreement"] = maxDifference;
+                }
+            }
         }
         *inspection = std::move(review);
     }
-    const auto review = cornerReview(h, w, stack, offsets);
     vcr::tifxyz::Metadata meta;
     meta.scale = {1.0 / pitch, 1.0 / pitch};
     meta.extra = {
@@ -465,8 +429,8 @@ vcr::tifxyz::Surface fitSurface(
         {"review_status", "unreviewed"}, {"method", N == 4 ? "four_corner_phase" : "nine-guide-phase-v1"},
         {"corner_fit", {{"rows", h}, {"cols", w}, {"flags", flags}, {"allow_sparse", options.allowSparse},
             {"m7_support", support}, {"min_face_cosine", cosine},
-            {"review_priority", review.priority}, {"weak_support_cell", review.weakCell},
-            {"mean_support_gap", review.gap}, {"rms_neighbor_offset_step", review.rms},
+            {"review_priority", diagnostics.priority}, {"weak_support_cell", diagnostics.weakCell},
+            {"mean_support_gap", diagnostics.gap}, {"rms_neighbor_offset_step", diagnostics.rms},
             {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
     if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
     if (options.pathConsensus)
