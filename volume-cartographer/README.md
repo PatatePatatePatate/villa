@@ -247,6 +247,8 @@ The default 192 × 192 tiles give an approximate solution on large grids. Use `-
 
 `--max-delta` bounds differences between four-connected neighbors’ integer labels (`max_neighbor_step_layers`). Subvoxel refinement can add half a step per vertex, so final signed offsets can differ by up to `(max_delta + 1) * step` voxels. The report gives the measured maximum in `max_neighbor_step_voxels`. Use `--no-subvoxel` to keep the discrete offsets. Inspect ambiguous regions for gradual transitions to another winding.
 
+An opt-in [compact graph cut](docs/compact-surface-cut.md) reduces memory and CPU time on dense grids. The guide includes an exact output comparison for two Release builds.
+
 ### Basic introduction to VC3D 
 The document below is a basic introduction to the ui and keybindings available in VC3D, more detailed documentation is available in the [segmentation tutorial](https://scrollprize.org/segmentation) on the scrollprize website.
 > [!WARNING]
