@@ -381,6 +381,69 @@ TEST_CASE("Unit tiles respect strided costs, split columns and global pins")
     CHECK(solve() == std::vector<int32_t>(H * W, 1));
 }
 
+TEST_CASE("Disjoint free label intervals preserve the smallest tied optimum")
+{
+    const float costs[4 * 6] = {};
+    const uint8_t valid[] = {1, 1, 1, 1};
+    const int32_t pins[] = {0, -1, -1, 5};
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    opts.max_step_delta = 2;
+    opts.smooth_weight = 0.25f;
+    // The free intervals are [1,2] and [3,4]. Every feasible path has total variation 5.
+    const std::vector<int32_t> expected{0, 1, 3, 5};
+    CHECK(solveOptimalSurfaceGrid(1, 4, 6, costs, valid, opts, pins) == expected);
+}
+
+TEST_CASE("Ties and masked costs agree across the sparse cut threshold")
+{
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    opts.max_step_delta = 1;
+    opts.smooth_weight = 1.0f;
+    // With two valid cells, width 16 reaches the compact density threshold and 17 falls below it.
+    for (int width : {16, 17}) {
+        std::vector<float> costs(2 * width, std::numeric_limits<float>::quiet_NaN());
+        std::vector<uint8_t> valid(width, 0);
+        std::vector<int32_t> pins(width, 99);
+        valid[0] = valid[1] = 1;
+        pins[0] = pins[1] = -1;
+        costs[0] = costs[3] = 0;
+        costs[1] = costs[2] = 1;
+        // 00, 01 and 11 all cost one.
+        std::vector<int32_t> expected(width, -1);
+        expected[0] = expected[1] = 0;
+        CHECK(solveOptimalSurfaceGrid(1, width, 2, costs.data(), valid.data(), opts, pins.data()) == expected);
+    }
+}
+
+TEST_CASE("Half-unit fixed-point unary costs round away from zero")
+{
+    // 0.03125 is exactly representable and scales to 312.5.
+    const float positive[] = {0.03125f, 0.0312f};
+    const float negative[] = {-0.0312f, -0.03125f};
+    const uint8_t valid[] = {1};
+    const std::vector<int32_t> expected{1};
+    CHECK(solveOptimalSurfaceGrid(1, 1, 2, positive, valid) == expected);
+    CHECK(solveOptimalSurfaceGrid(1, 1, 2, negative, valid) == expected);
+}
+
+TEST_CASE("Zero-step seam repair propagates a late pin across unit tiles")
+{
+    const float costs[] = {0, 1, 1, 0, 1, 1, 0, 1, 1};
+    const uint8_t valid[] = {1, 1, 1};
+    const int32_t pins[] = {-1, -1, 2};
+    GridSolveOptions opts;
+    opts.tile_size = 1;
+    opts.tile_overlap = 0;
+    opts.smooth_weight = 0;
+    const std::vector<int32_t> expected{2, 2, 2};
+    for (int delta : {0, std::numeric_limits<int>::min()}) {
+        opts.max_step_delta = delta;
+        CHECK(solveOptimalSurfaceGrid(1, 3, 3, costs, valid, opts, pins) == expected);
+    }
+}
+
 TEST_CASE("2. Multi-sheet trap: stays locked on true sheet across hole while greedy jumps")
 {
     constexpr int H = 20;
