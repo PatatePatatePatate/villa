@@ -1,4 +1,5 @@
 #include "CornerPoints.hpp"
+#include "CornerJson.hpp"
 
 #include <vc_object_store/geometry/PointMap.hpp>
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
@@ -8,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -20,19 +20,7 @@ using Json = nlohmann::json;
 
 Json readPoints(const std::filesystem::path& input)
 {
-    std::ifstream stream(input);
-    if (!stream) throw std::runtime_error("cannot open point collections: " + input.string());
-
-    // Default JSON parsing silently keeps the last of two identical point keys.
-    std::vector<std::set<std::string>> keys;
-    auto doc = Json::parse(stream, [&](int, Json::parse_event_t event, Json& value) {
-        using Event = Json::parse_event_t;
-        if (event == Event::object_start) keys.emplace_back();
-        if (event == Event::object_end) keys.pop_back();
-        if (event == Event::key && !keys.back().insert(value.get<std::string>()).second)
-            throw std::invalid_argument("duplicate JSON key: " + value.get<std::string>());
-        return true;
-    });
+    auto doc = readUniqueJson(input, "point collections");
     if (doc.value("vc_pointcollections_json_version", "") != "1" ||
         !doc.contains("collections") || !doc.at("collections").is_object())
         throw std::invalid_argument("expected VC3D point collections JSON version 1");
