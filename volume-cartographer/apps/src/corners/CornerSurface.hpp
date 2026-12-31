@@ -25,6 +25,9 @@ struct CornerOptions {
     bool pathConsensus = false; // Save the path-corrected field instead of phase.
     bool comparePaths = false;  // Also inspect the other estimator on the same samples.
     bool sections = false;      // Local XY slices and flattened CT in the same window.
+    bool editable = false;      // An 81 x 81 four-corner CT review for depth corrections.
+    bool confirmLargeShift = false;
+    std::optional<nlohmann::json> corrections; // Complete set, relative to the original phase fit.
 };
 
 struct CornerVolume {
@@ -47,6 +50,7 @@ struct CornerInspection {
     std::vector<std::uint8_t> ct;
     std::vector<float> alternativeOffsets; // Optional overlay only, never a second output.
     nlohmann::json sections; // Null unless requested. The writer attaches the new surface UUID.
+    nlohmann::json editing;  // Original offsets and the complete active correction list, if editable.
 };
 
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromCorners(

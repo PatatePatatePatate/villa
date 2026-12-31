@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 #include <array>
+#include <span>
 #include <vector>
 
 namespace vc::snap::section {
@@ -15,6 +16,7 @@ struct Selection {
     std::array<int, 2> weak;
     int peak; // flat index of the largest difference when comparing
     bool pathFirst;
+    std::span<const int> edits{}; // Up to five flat indices, paired with the original phase fit.
 };
 
 [[nodiscard]] nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box,

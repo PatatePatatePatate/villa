@@ -1,4 +1,5 @@
 #include "CornerSurface.hpp"
+#include "CornerEdits.hpp"
 #include "CornerGrid.hpp"
 #include "CornerPhase.hpp"
 #include "CornerReview.hpp"
@@ -318,6 +319,7 @@ vcr::tifxyz::Surface fitSurface(
 {
     if (options.sections && (!ct || !inspection))
         throw std::invalid_argument("CT sections require a review and a registered CT volume");
+    if (options.editable && ct == &m7) throw std::invalid_argument("CT must be distinct from M7");
     if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
     checkVolume(m7, false);
     if (ct) {
@@ -332,6 +334,13 @@ vcr::tifxyz::Surface fitSurface(
     static_assert(N == 4 || N == 9);
     const auto chart = scaffold(anchors, options);
     const int h = chart.rows, w = chart.cols;
+    if (options.editable && (N != 4 || h != 81 || w != 81 || options.pathConsensus ||
+                             options.comparePaths || !ct || !inspection))
+        throw std::invalid_argument("editing requires a four-corner 81 x 81 phase review with CT");
+    if (options.corrections && !options.editable)
+        throw std::invalid_argument("corrections require an editable review");
+    if (options.confirmLargeShift && !options.corrections)
+        throw std::invalid_argument("large-shift confirmation requires a correction file");
     if (options.comparePaths && !inspection)
         throw std::invalid_argument("path comparison requires a review");
     if (options.pathConsensus || options.comparePaths) {
@@ -347,7 +356,16 @@ vcr::tifxyz::Surface fitSurface(
         if (paths) return fitPathPhase(h, w, stack);
         return N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     };
-    const auto offsets = solve(options.pathConsensus);
+    const auto original = solve(options.pathConsensus);
+    std::vector<int> editIndices;
+    std::vector<float> corrected;
+    if (options.corrections) {
+        const auto clicks = edit::read(*options.corrections);
+        if (!clicks.empty()) corrected = applyDepthClicks(original, clicks);
+        for (const auto& p : clicks) editIndices.push_back(p.row * w + p.col);
+    }
+    const bool edited = !corrected.empty();
+    const auto& offsets = edited ? corrected : original;
     std::vector<float> xyz = chart.xyz;
     int hits = 0, atLimit = 0;
     float maxStep = 0;
@@ -380,17 +398,20 @@ vcr::tifxyz::Surface fitSurface(
     double totalDifference = 0;
     double maxDifference = 0;
     int peak = 0;
+    nlohmann::json editing;
     const auto diagnostics = cornerReview(h, w, stack, offsets);
     if (inspection) {
         CornerInspection review;
         std::vector<float> other;
         review.offsets = offsets;
-        if (options.comparePaths) {
-            // Keep the saved fit, flags and priority independent of the overlay.
-            review.alternativeOffsets = solve(!options.pathConsensus);
+        if (options.comparePaths || edited) {
+            // Compare an edit against the immutable original. Never label that
+            // curve as a path estimate in the exported profile inspector.
+            if (options.comparePaths) review.alternativeOffsets = solve(!options.pathConsensus);
+            const auto& comparison = edited ? original : review.alternativeOffsets;
             other = chart.xyz;
             for (int i = 0; i < h * w; ++i) {
-                const float dz = review.alternativeOffsets[i];
+                const float dz = comparison[i];
                 if (!(std::abs(dz) <= radius - 2) ||
                     ((i / w) % 80 == 0 && (i % w) % 80 == 0 && dz != 0))
                     throw std::runtime_error("invalid comparison offset");
@@ -410,8 +431,27 @@ vcr::tifxyz::Surface fitSurface(
             const auto samples = profiles(chart, *ct, "CT");
             const auto window = section::ctWindow(samples);
             review.ct = section::displayBytes(samples, window);
+            if (options.editable) {
+                if (samples == stack || review.ct == review.m7)
+                    throw std::invalid_argument("CT and M7 have identical profiles, check the CT source");
+                const auto base = edit::identity(options.volumeUuid, anchors, options.allowSparse,
+                                                 original, review.m7, review.ct);
+                if (options.corrections && options.corrections->at("base_sha256") != base)
+                    throw std::invalid_argument("corrections do not match this original fit and CT review");
+                if (maxDifference >= edit::warning) {
+                    if (!options.confirmLargeShift)
+                        throw std::invalid_argument("possible layer change (>=6 voxels). Inspect the CT before "
+                                                    "using --confirm-large-shift");
+                    flags.emplace_back("large depth correction, check neighboring sheets");
+                }
+                editing = {{"base_sha256", base}, {"mode", "fixed"}, {"max_change", maxDifference},
+                    {"clicks", edited ? options.corrections->at("clicks") : nlohmann::json::array()}};
+                review.editing = editing;
+                review.editing["baseline_offsets"] = original;
+            }
             if (options.sections) {
-                const section::Selection view{h, w, diagnostics.weakCell, peak, options.pathConsensus};
+                const section::Selection view{h, w, diagnostics.weakCell, peak,
+                                              options.pathConsensus, editIndices};
                 auto& packet = review.sections;
                 packet = section::render(*ct, box, window, view, xyz, other);
                 packet["flags"] = flags;
@@ -419,6 +459,9 @@ vcr::tifxyz::Surface fitSurface(
                 if (options.comparePaths) {
                     packet["path_disagreement_cell"] = {peak / w, peak % w};
                     packet["max_path_disagreement"] = maxDifference;
+                } else if (edited) {
+                    packet["edit_peak_cell"] = {peak / w, peak % w};
+                    packet["max_change"] = maxDifference;
                 }
             }
         }
@@ -434,6 +477,13 @@ vcr::tifxyz::Surface fitSurface(
             {"review_priority", diagnostics.priority}, {"weak_support_cell", diagnostics.weakCell},
             {"mean_support_gap", diagnostics.gap}, {"rms_neighbor_offset_step", diagnostics.rms},
             {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
+    if (options.editable) {
+        auto& fit = meta.extra["corner_fit"];
+        fit["correction_count"] = editing.at("clicks").size();
+        fit["max_change"] = maxDifference;
+        fit["editing"] = std::move(editing);
+        if (edited) meta.extra["method"] = "four-corner-edits-v1";
+    }
     if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
     if (options.pathConsensus)
         meta.extra["method"] = N == 4 ? "four-corner-path-v1" : "nine-guide-path-v1";

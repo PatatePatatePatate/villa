@@ -88,12 +88,13 @@ struct Faces {
 
 std::set<int> planes(const std::vector<Fit>& fits, const Selection& view, int depth)
 {
-    // At most 3 landmarks x (3 saved planes + 1 comparison plane) and
-    // three planes spread across the fitted Z extent. Deduplicate near ties.
+    // Reserve one XY plane per landmark in each fit before adding context.
+    // Two fits times (5 corrections + center + weak + peak) need at most 16.
     std::set<int> z;
     const int center = (view.rows / 2) * view.cols + view.cols / 2;
     const int weak = view.weak[0] * view.cols + view.weak[1];
     const int peak = fits.size() > 1 ? view.peak : weak;
+    std::vector<int> context;
     float lo = static_cast<float>(depth), hi = 0;
     for (std::size_t i = 0; i < fits.size(); ++i) {
         const auto& xyz = fits[i].xyz;
@@ -101,17 +102,22 @@ std::set<int> planes(const std::vector<Fit>& fits, const Selection& view, int de
             const int middle = static_cast<int>(std::lround(xyz[3 * knot + 2]));
             z.insert(middle);
             if (i == 0) {
-                if (middle > 0) z.insert(middle - 1);
-                if (middle + 1 < depth) z.insert(middle + 1);
+                if (middle > 0) context.push_back(middle - 1);
+                if (middle + 1 < depth) context.push_back(middle + 1);
             }
         }
+        for (int knot : view.edits) z.insert(static_cast<int>(std::lround(xyz[3 * knot + 2])));
         for (std::size_t p = 2; p < xyz.size(); p += 3) {
             lo = std::min(lo, xyz[p]);
             hi = std::max(hi, xyz[p]);
         }
     }
     for (double t : {.25, .5, .75})
-        z.insert(static_cast<int>(std::lround(std::lerp(double(lo), double(hi), t))));
+        context.push_back(static_cast<int>(std::lround(std::lerp(double(lo), double(hi), t))));
+    for (int plane : context) {
+        if (z.size() == 16) break;
+        z.insert(plane);
+    }
     return z;
 }
 
@@ -130,6 +136,12 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
     }
     const auto [width, height, depth] = shape;
     const int rows = view.rows, cols = view.cols;
+    if (rows < 21 || cols < 21 || rows > 181 || cols > 181 ||
+        primary.size() != 3 * std::size_t(rows) * cols ||
+        (!alternative.empty() && (alternative.size() != primary.size() || view.peak < 0 ||
+                                  view.peak >= rows * cols)) ||
+        view.weak[0] < 0 || view.weak[0] >= rows || view.weak[1] < 0 || view.weak[1] >= cols)
+        throw std::invalid_argument("invalid CT section geometry or landmark");
     const double scale = sampleRange(ct);
     nlohmann::json packet = {
         {"format", "vc-ct-sections-v1"}, {"rows", rows}, {"cols", cols},
@@ -143,15 +155,24 @@ nlohmann::json render(const vcr::zarr::OpenedArray& ct, const Box& box, Window w
     linear.interpolation = vcr::grid::Interpolation::Linear;
     const vcr::grid::Raster raster{0, 0, .5, .5, 2 * cols - 1, 2 * rows - 1};
     std::vector<Fit> fits;
-    auto add = [&](const std::vector<float>& source, bool path) {
+    auto add = [&](const std::vector<float>& source, const char* method) {
         auto& fit = fits.emplace_back(source, box);
         const vcr::grid::Surface surface({source.data(), rows, cols, 3 * std::size_t(cols)}, linear);
         const auto samples = vcr::grid::sample(surface, raster, request);
-        packet["fits"].push_back({{"method", path ? "path" : "phase"}, {"xyz32", fit.cursor},
+        packet["fits"].push_back({{"method", method}, {"xyz32", fit.cursor},
             {"gray8", pixels(samples, raster.width * raster.height, ct, window)}});
     };
-    add(primary, view.pathFirst);
-    if (!alternative.empty()) add(alternative, !view.pathFirst);
+    const bool edited = !view.edits.empty();
+    if (edited) {
+        if (alternative.empty() || view.pathFirst || rows != 81 || cols != 81 || view.edits.size() > 5)
+            throw std::invalid_argument("edited CT sections require the original 81 x 81 phase fit");
+        for (int i : view.edits) {
+            if (i < 0 || i >= rows * cols) throw std::invalid_argument("invalid correction index");
+            packet["edit_cells"].push_back({i / cols, i % cols});
+        }
+    }
+    add(primary, edited ? "fixed" : (view.pathFirst ? "path" : "phase"));
+    if (!alternative.empty()) add(alternative, edited || view.pathFirst ? "phase" : "path");
 
     const Faces faces(rows, cols);
     std::size_t remaining = 800000; // Bound JSON expansion even for coplanar faces.

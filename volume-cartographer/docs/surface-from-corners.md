@@ -14,7 +14,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its four test targets alone, use the smaller build.
+For the command and its five test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -37,8 +37,8 @@ the following targets.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
-  test_corner_phase test_corner_points test_corner_surface test_corner_sections
-ctest --test-dir build -R '^test_corner_(phase|points|surface|sections)$' --output-on-failure
+  test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths
+ctest --test-dir build -R '^test_corner_(phase|points|surface|sections|depths)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -276,6 +276,73 @@ Each crop axis is limited to 1,152 voxels, with native voxel indices below
 2²⁴ for exact integer coordinates. The export accepts at most 800,000
 contour pixels across fits and slices, and the viewer accepts up to 48 MiB.
 Use a smaller patch or omit `--sections` if these limits are reached.
+
+### Correct a sheet using local CT
+
+For a four-corner phase fit, add `--editable` with registered CT and
+an **81 × 81** grid. Give the two reviews different names. Keep the
+inputs and build unchanged. These examples use the smaller build.
+
+```sh
+fit_patch() {
+  build-corners/bin/vc_surface_from_corners \
+    --points points.json --ids 41 13 77 5 \
+    --volume-uuid 20250728152254 --source-scale 1 \
+    --rows 81 --cols 81 --m7 /path/to/level-zero-prediction.zarr \
+    --ct /path/to/level-zero-scan.zarr --editable --sections "$@"
+}
+fit_patch --review original
+```
+
+1. Load `original/profiles.json` in the [sheet inspector](../scripts/inspect_corners.html).
+   Select **CT**. Follow the intended sheet in both directions. Use **Pick
+   in CT** on a profile or enter a depth in the box. A value of +3 means
+   three voxels along the original normal from the starting chart. It is
+   an absolute depth, independent of the current proposal.
+2. Choose **Add point** before moving. Place up to five points at distinct
+   locations within rows and columns 17–65 as displayed. Two points may share a row or
+   column. Use quarter-voxel steps between −42 and +42. Review the preview
+   and visit the peak change. Use **Undo** to recover a previous set or
+   **Reset to four corners** to start over.
+3. Choose **Download edits**. Use the complete saved list in a new review.
+   A download alone does not change any surface.
+
+```sh
+fit_patch --corrections /path/to/downloaded-edits.json --review corrected
+```
+
+If any offset changes by six voxels or more, the command stops. Recheck
+the peak and all intervening layers in the original CT. Only after that
+check, add `--confirm-large-shift` to the second command to proceed.
+Smaller changes can also cross sheets. The threshold is a reminder.
+It cannot distinguish a correction from a jump to another winding.
+
+Open `corrected/sections.json` in the [CT section inspector](../scripts/inspect_sections.html).
+For a nonempty edit the saved surface is **A · Edited** and its original
+phase fit is **B · Phase**. Visit each correction and switch the fit
+followed in Z. Up to 16 slices include the nearest XY plane at each edit
+on **both** surfaces. Check the flattened views, the whole boundary and
+continuity on the source scan. Use `corrected/profiles.json` to revise the
+list and select a fresh output directory each time. This mode cannot be
+combined with `--guide-grid`, `--path-consensus` or `--compare-paths`.
+
+#### What the command applies
+
+Every run starts from the original phase fit. A Gaussian interpolation of
+the depth residuals (width 16 grid intervals) locks all four corners and
+passes through the active constraints simultaneously. It can amplify
+wrong depths and nearby contradictory clicks. The command rejects
+ill-conditioned systems, any result outside the search range and invalid
+faces. The browser has no XYZ mesh to check, so a preview can still fail.
+An empty list restores the original phase result in a new review.
+
+The download is a local `vc-corner-edits-v1` JSON object of at most
+8,192 bytes. It stores `mode` (`fixed`), `base_sha256`, `format` and
+`clicks`. Each click contains a unique short ASCII `id`, **zero-based**
+`row` and `col` (16–64) and `depth`. The digest covers the volume ID,
+resolved anchors, sparse setting, original offsets and displayed M7 and
+CT bytes. It detects a mismatched review. It cannot certify registration
+or the contents of the entire source. Keep all files with the scan.
 
 ### Compare the two proposed paths
 

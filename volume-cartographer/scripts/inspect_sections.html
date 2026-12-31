@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-LhpNS2myeZbbGm2jSJ0S78Q748zJakoY9GID9l0oee0=' 'sha256-iKqC8PY/WqxhOPnkalBNIPdiEfq3cjDXW8GhnbgLEqw='; style-src 'sha256-3i7qao8uUu4XPBLCjvno5k9rISrvWfmLNTfD89o+yHw='; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-e7ikryuASEypL1NtNvWsY0LbEqk9SYMjZBiCRSBqVUA=' 'sha256-hznETTnKs+f/wRxbDLGlpbTU3tXglGKRmDgtpfviO+s='; style-src 'sha256-AMrHybY7oI3zoPqM2hQsaaRouR55r4Oe1GSMuCrQhIs='; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>CT section inspector · Surface review</title>
 <style>
 :root {
@@ -91,6 +91,10 @@ fieldset {border:0;min-width:0}
 .segments button {border:none;background:transparent;min-height:29px;padding:4px 9px}
 .segments button:hover:enabled {background:#d1e5d9;color:#124738}
 #legend {margin:11px 1px;gap:8px}
+#edit-jumps {gap:6px;flex-wrap:wrap;margin:11px 1px}
+#edit-jumps strong {font-size:13px;margin-right:5px}
+#edit-jumps button {font:12px var(--mono);padding-inline:10px;font-variant-numeric:tabular-nums}
+#edit-jumps button[aria-pressed=true] {background:#d1e5d9;color:#124738;border-color:#659884}
 .toggles {gap:5px 18px;font-size:13px;font-weight:540}
 .toggles label,#overlap {gap:6px;min-height:33px}
 .toggles label:has(input:disabled),.toggles label:has(input:not(:checked)),#overlap.dim {color:#596e72}
@@ -307,7 +311,7 @@ dialog::backdrop {background:#111c24a1}
       <div class="line">
         <button id="center">Center</button>
         <button id="weak" title="Weak support on the saved fit">Weak support</button>
-        <button id="largest" title="Largest path offset difference">Max gap</button>
+        <button id="largest" title="Largest absolute difference in depth">Max gap</button>
       </div>
     </fieldset>
     <fieldset id="scale-controls">
@@ -320,6 +324,7 @@ dialog::backdrop {background:#111c24a1}
       </div>
     </fieldset>
   </div>
+  <div id="edit-jumps" class="line" role="group" aria-label="Jump to an edited vertex" hidden></div>
   <div id="legend">
     <div class="line toggles">
       <label><input id="contour0" type="checkbox" checked><i class="swatch a"></i><span id="name0"></span></label>
@@ -363,7 +368,7 @@ dialog::backdrop {background:#111c24a1}
   <div class="heading"><h2 id="guide-title">Reading linked CT</h2><button id="close" autofocus>Close</button></div>
   <h3>Trace a candidate surface</h3>
   <p>The native image is a direct level-zero XY slice with X increasing rightward and Y downward. The flat views show CT sampled on the two-dimensional chart, with rows increasing downward. Their distances follow chart indices. All views share the export’s intensity window.</p>
-  <p>Use Center, Weak support or Max gap to reach a review point. Weak support comes from the saved fit. Max gap uses the largest absolute path offset difference in the export. A gap measures disagreement between methods. It does not show which fit is more accurate.</p>
+  <p>Use Center, Weak support or Max gap to reach a review point. Weak support comes from the saved fit. Max gap goes to the largest absolute difference in depth. In an edited review, A shows the saved corrections and B shows the original phase fit. Inspect both contours for jumps to a neighboring sheet. A large difference alone cannot tell you which fit to keep.</p>
   <h3>Check correspondence</h3>
   <p>A contour pixel identifies a triangle and its grid cell. The winning triangle is the last one drawn at that pixel for the fit. On overlap, the fit following Z takes priority. The linked vertex is the closest of that triangle’s three vertices to the selected voxel. This is a cell-level match. Coplanar faces may form a mesh.</p>
   <p>The flat images use bilinear chart positions. Every second pixel in both directions is a vertex. Selecting a flat point snaps to its nearest vertex and follows that fit. The chosen vertex may lie between saved slices. ΔZ is the vertex Z minus the displayed Z. The XY point disappears beyond half a voxel. A small ring or diamond on the chart stays visible.</p>
@@ -420,11 +425,13 @@ function decodeContour(list,count,faces) {
 }
 function readSections(raw) {
   check(raw?.format === FORMAT,'Choose a vc-ct-sections-v1 export from --sections.');
-  const gap = ['path_disagreement_cell','max_path_disagreement'];
+  const edited = raw.fits?.[0]?.method==='fixed';
+  const gap = edited ? ['edit_peak_cell','max_change','edit_cells'] : ['path_disagreement_cell','max_path_disagreement'];
   fields(raw,['format','surface_uuid','rows','cols','guide_grid','flags','weak_support_cell',
     'width','height','depth','window','fits','slices'],gap);
   const {surface_uuid:uuid,rows,cols,guide_grid:grid,flags,weak_support_cell:weak,
-    path_disagreement_cell:largest,max_path_disagreement:maximum,width,height,depth,window:range}=raw;
+    width,height,depth,window:range}=raw;
+  const [largest,maximum]=gap.map(k=>raw[k]);
   check(typeof uuid === 'string' && uuid.trim() && !/[\ud800-\udfff]/u.test(uuid),
     'The surface UUID must be nonempty text.');
   check(Array.isArray(flags) && flags.every(x=>typeof x==='string'),'Export flags must be text.');
@@ -437,16 +444,19 @@ function readSections(raw) {
     range[0]>=0 && range[0]<range[1] && range[1]<=65535,'Invalid shared CT window.');
   check(Array.isArray(raw.fits) && integer(raw.fits.length,1,2),'Expected one saved fit and at most one comparison.');
   const paired=raw.fits.length===2;
+  check(!edited || (paired && grid===2 && rows===81 && cols===81 && raw.fits[1]?.method==='phase'),
+    'An edited fit requires its original 81 × 81 four-corner phase fit.');
   check(gap.every(k=>Object.hasOwn(raw,k)===paired),'Gap fields are required only for a pair of fits.');
   if (paired) {
     checkPoint(largest,rows,cols);
-    check(Number.isFinite(maximum) && maximum>=0 && maximum<=84,'Invalid path disagreement.');
+    check(Number.isFinite(maximum) && maximum>=0 && maximum<=84,'Invalid maximum depth difference.');
   }
   const methods=new Set();
   const fits=raw.fits.map(item=>{
     fields(item,['method','xyz32','gray8']);
     const {method,xyz32}=item;
-    check((method==='phase'||method==='path')&&!methods.has(method),'Use distinct phase or path methods.');
+    check((method==='phase'||method==='path'||(edited&&method==='fixed'))&&!methods.has(method),
+      'Use distinct fit methods.');
     methods.add(method);
     check(grid===3 || (!paired && method==='phase') || (rows===81 && cols===81),
       'Four-guide comparisons and path fits require an 81 × 81 chart.');
@@ -469,7 +479,20 @@ function readSections(raw) {
     return {z,gray:decodeGray(item.gray8,width*height),
       contours:contours.map(list=>decodeContour(list,width*height,2*(rows-1)*(cols-1)))};
   });
-  return {uuid,rows,cols,grid,flags,weak,largest,maximum,width,height,depth,range,fits,slices};
+  const cells=edited?raw.edit_cells:[];
+  check(Array.isArray(cells)&&integer(cells.length,edited?1:0,5),'Expected one to five edited vertices.');
+  const used=new Set();
+  for(const rc of cells) {
+    checkPoint(rc,rows,cols);
+    const p=rc[0]*cols+rc[1];
+    check(rc.every(n=>integer(n,16,64))&&!used.has(p),'Expected distinct interior corrections.');
+    used.add(p);
+    for(const fit of fits) {
+      const z=fit.xyz[3*p+2];
+      check(slices.some(s=>Math.abs(s.z*32-z)<=16),'Missing a CT slice through a correction.');
+    }
+  }
+  return {uuid,rows,cols,grid,flags,weak,largest,maximum,width,height,depth,range,fits,slices,cells};
 }
 function vertex(data,i,r,c) {
   const pos=3*(r*data.cols+c), xyz=data.fits[i].xyz;
@@ -530,7 +553,7 @@ const signed=v=>(v<0?'−':v>0?'+':'')+Math.abs(v).toFixed(2);
 const safe=(s,n)=>s.slice(0,n).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'�')+(s.length>n?'…':'');
 const tones=['#5af0ce','#ffbd6c','#e6b7ff'];
 const chars=['A','B'];
-const method=i=>model.fits[i].method==='path'?'Path':'Phase';
+const method=i=>model.fits[i].method==='fixed'?'Edited':model.fits[i].method==='path'?'Path':'Phase';
 const shown=id=>!clean&&$(id).checked;
 const current=()=>model.slices[plane];
 const point=i=>vertex(model,i,row,col);
@@ -720,6 +743,10 @@ function update(message){
     card.offset.classList.toggle('far',!onPlane(i));
     card.offset.textContent='ΔZ '+signed(dz)+' vx · '+(!onPlane(i)?'Off plane':dz===0?'On plane':'Within ½ voxel');
     card.canvas.setAttribute('aria-label',chars[i]+', '+method(i)+' flattened CT, row '+row+', column '+col);
+  }
+  for(const [j,rc] of model.cells.entries()){
+    const btn=$('edit-jumps').children[j+1];
+    btn.setAttribute('aria-pressed',String(rc[0]===row&&rc[1]===col));
   }
   if(message)feedback(message);
   schedule();
@@ -923,6 +950,21 @@ function showSections(data,focus){
   $('images').classList.toggle('solo',!paired);
   for(const id of ['largest','other-legend','overlap','gap'])$(id).hidden=!paired;
   $('jumps').querySelector('.line').classList.toggle('single',!paired);
+  const links=$('edit-jumps');
+  links.replaceChildren();
+  links.hidden=!model.cells.length;
+  if(!links.hidden){
+    const text=document.createElement('strong');
+    text.textContent='Edited vertices · from 0';
+    links.append(text);
+    model.cells.forEach((rc,i)=>{
+      const btn=document.createElement('button');
+      btn.type='button';
+      btn.textContent=(i+1)+' · ['+rc.join(', ')+']';
+      btn.onclick=()=>jump(rc,follow,'Correction '+(i+1));
+      links.append(btn);
+    });
+  }
   $('flags').open=model.flags.length>0;
   showFlags(0);
   $('row').max=model.rows-1;$('col').max=model.cols-1;

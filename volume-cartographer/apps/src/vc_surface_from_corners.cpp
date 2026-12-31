@@ -1,3 +1,4 @@
+#include "corners/CornerJson.hpp"
 #include "corners/CornerPoints.hpp"
 #include "corners/CornerSurface.hpp"
 
@@ -18,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -44,6 +46,7 @@ void saveInspection(const fs::path& folder, vc::snap::CornerInspection& review,
         {"weak_support_cell", fit.at("weak_support_cell")},
         {"flags", fit.at("flags")}, {"offsets", review.offsets}, {"m7_u8", review.m7}};
     if (!review.ct.empty()) result["ct_u8"] = review.ct;
+    if (!review.editing.is_null()) result["editing"] = std::move(review.editing);
     if (fit.contains("fit_method")) result["fit_method"] = fit.at("fit_method");
     if (!review.alternativeOffsets.empty()) result["alternative_offsets"] = review.alternativeOffsets;
     // Publish the review and the exact surface together. Neither is visible
@@ -104,6 +107,10 @@ int main(int argc, char** argv)
         ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json")
         ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
         ("sections", po::bool_switch(&options.sections), "Add registered CT slices and flattened images to --review")
+        ("editable", po::bool_switch(&options.editable), "Enable four-corner CT editing on an 81 x 81 phase review")
+        ("corrections", po::value<std::string>(), "Apply a complete inspector JSON edit list with --editable")
+        ("confirm-large-shift", po::bool_switch(&options.confirmLargeShift),
+            "Acknowledge possible layer changes for edits that shift any depth by 6 voxels or more")
         ("dry-run", po::bool_switch(&dryRun), "Print diagnostics without writing a surface");
     try {
         po::variables_map args;
@@ -126,6 +133,18 @@ int main(int argc, char** argv)
             throw std::invalid_argument("--compare-paths requires --review");
         if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
             throw std::invalid_argument("supply a distinct CT directory with --review only");
+        if (options.editable && (guideGrid || options.pathConsensus || options.comparePaths ||
+                                 ct.empty() || review.empty()))
+            throw std::invalid_argument("--editable requires a four-corner phase fit with --review and --ct");
+        if (options.confirmLargeShift && !args.count("corrections"))
+            throw std::invalid_argument("--confirm-large-shift requires --corrections");
+        if (args.count("corrections")) {
+            if (!options.editable) throw std::invalid_argument("--corrections requires --editable");
+            const fs::path edits = args.at("corrections").as<std::string>();
+            if (!fs::is_regular_file(edits))
+                throw std::invalid_argument("expected a local correction receipt of at most 8192 bytes");
+            options.corrections = vc::snap::readUniqueJson(edits, "corner depth corrections", 8192);
+        }
         fs::path target = review.empty() ? output : review;
         if (!dryRun) {
             // The writer creates the parent directory before publication.
@@ -192,6 +211,7 @@ int main(int argc, char** argv)
         // Keep private point coordinates inside the local output.
         auto diagnostics = meta.at("corner_fit");
         diagnostics.erase("anchors_xyz_level0");
+        diagnostics.erase("editing"); // Individual corrections stay in the local review.
         std::cout << diagnostics.dump(2) << '\n';
         std::cerr << "Unreviewed proposal. Check the original CT, neighboring sheets and all four edges.\n";
         return 0;

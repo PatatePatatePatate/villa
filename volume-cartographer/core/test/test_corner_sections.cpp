@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "CornerSurface.hpp"
+#include "CornerSections.hpp"
 #include "support/TempDir.hpp"
 
 #include <vc_reader/array.hpp>
@@ -182,11 +183,15 @@ void checkFit(const Json& sections, int index, const char* method, const Surface
         REQUIRE((r >= 0 && r < rows && c >= 0 && c < cols));
         const int z = static_cast<int>(std::lround(xyz[3 * (r * cols + c) + 2]));
         CHECK(planes.contains(z));
+        if (sections.contains("edit_cells")) return; // Give all edits priority over context.
         if (index == 0 && z > 0) CHECK(planes.contains(z - 1));
         if (index == 0 && z + 1 < depth) CHECK(planes.contains(z + 1));
     };
     landmark(rows / 2, cols / 2);
-    for (const char* key : {"weak_support_cell", "path_disagreement_cell"})
+    if (sections.contains("edit_cells"))
+        for (const auto& cell : sections.at("edit_cells"))
+            landmark(cell.at(0).get<int>(), cell.at(1).get<int>());
+    for (const char* key : {"weak_support_cell", "path_disagreement_cell", "edit_peak_cell"})
         if (sections.contains(key)) landmark(sections.at(key).at(0).get<int>(), sections.at(key).at(1).get<int>());
 }
 
@@ -310,4 +315,83 @@ TEST_CASE("CT section requests need inspection and a complete registered scan wi
     scan.ct = scan.volume<std::uint16_t>("absent.zarr", raw, true);
     CHECK_THROWS_AS((void)scan.fit(review), std::runtime_error);
     CHECK(review.sections.is_null());
+}
+
+TEST_CASE("Editable CT review binds the original profiles and applies all corrections together")
+{
+    Scan scan(81, 81);
+    CornerInspection before, after;
+    scan.options.editable = true;
+    const auto original = scan.fit(before);
+    const auto hash = before.editing.at("base_sha256");
+    REQUIRE(hash.get<std::string>().size() == 64);
+    REQUIRE(before.editing.at("clicks").empty());
+    const Json clicks = Json::array({
+        {{"id", "A"}, {"row", 17}, {"col", 18}, {"depth", -3.25}},
+        {{"id", "B"}, {"row", 40}, {"col", 40}, {"depth", 9.5}},
+        {{"id", "C"}, {"row", 60}, {"col", 58}, {"depth", 2}},
+        {{"id", "D"}, {"row", 16}, {"col", 64}, {"depth", 4.75}},
+        {{"id", "E"}, {"row", 64}, {"col", 16}, {"depth", -11.5}}
+    });
+    const auto receipt = [&](const Json& active) {
+        return Json{{"format", "vc-corner-edits-v1"}, {"mode", "fixed"},
+                    {"base_sha256", hash}, {"clicks", active}};
+    };
+    scan.options.sections = true;
+    scan.options.corrections = receipt(clicks);
+    CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
+    CHECK(after.editing.is_null());
+    scan.options.confirmLargeShift = true;
+    const auto saved = scan.fit(after);
+    CHECK(saved.xyz() != original.xyz());
+    CHECK(saved.metadata().extra.at("method") == "four-corner-edits-v1");
+    CHECK(saved.metadata().extra.at("review_status") == "unreviewed");
+    CHECK(before.m7 == after.m7);
+    CHECK(before.ct == after.ct);
+    CHECK(after.alternativeOffsets.empty());
+    CHECK(after.editing.at("baseline_offsets") == before.offsets);
+    CHECK(after.editing.at("max_change").get<double>() >= 6);
+    CHECK(after.editing.at("base_sha256") == hash);
+    CHECK(after.editing.at("clicks") == clicks);
+    REQUIRE(after.sections.at("edit_cells").size() == clicks.size());
+    for (const auto& pin : clicks) {
+        const int row = pin.at("row"), col = pin.at("col");
+        CHECK(after.offsets[row * 81 + col] == pin.at("depth").get<float>());
+    }
+    checkFit(after.sections, 0, "fixed", saved);
+    checkFit(after.sections, 1, "phase", original);
+
+    // Empty active set restores the phase proposal, including its original pins.
+    scan.options.confirmLargeShift = false;
+    scan.options.corrections = receipt(Json::array());
+    const auto restored = scan.fit(after);
+    CHECK(restored.xyz() == original.xyz());
+    CHECK(before.offsets == after.offsets);
+    CHECK(after.sections.at("fits").size() == 1);
+    CHECK_FALSE(after.sections.contains("edit_cells"));
+    scan.options.corrections->at("base_sha256") = std::string(64, '0');
+    CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
+    CHECK(before.offsets == after.offsets);
+    scan.options.corrections.reset();
+    CHECK_THROWS_AS((void)surfaceFromCorners(scan.corners, *scan.m7.array, scan.options,
+                                             &after, scan.m7.array.get()), std::invalid_argument);
+    scan.options.comparePaths = true;
+    CHECK_THROWS_AS((void)scan.fit(after), std::invalid_argument);
+}
+
+TEST_CASE("CT section comparison requires two complete charts with valid landmarks")
+{
+    Scan scan(21, 21);
+    const section::Box box{{1, 1, 1}, {50, 50, 90}};
+    section::Selection view{21, 21, {8, 8}, 40, false};
+    const std::vector<float> grid(3 * 21 * 21, 12.f);
+    const auto render = [&](const auto& second) {
+        return section::render(*scan.ct.array, box, {}, view, grid, second);
+    };
+    CHECK_THROWS_AS((void)render(std::vector<float>(1)), std::invalid_argument);
+    view.peak = 21 * 21;
+    CHECK_THROWS_AS((void)render(grid), std::invalid_argument);
+    view.peak = 0;
+    view.weak[1] = -1;
+    CHECK_THROWS_AS((void)render(grid), std::invalid_argument);
 }

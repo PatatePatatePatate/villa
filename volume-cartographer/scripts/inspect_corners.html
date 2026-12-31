@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nmXoKH6xQOQCvCa8n+0RW3wj9yTlgX3eTQb/rO12bbM=' 'sha256-mj1fQSF+Z2W1np9KG1ouJl+Rb+WZbaMQBYLoXSxbwgI='; style-src 'sha256-HJPhFMKdzh8xI9e4mJ/aAZH/w1rNJNRPeOP8hJUC3ZE='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UEyvHyadYRpc9nzHjFSkYYNF7eUX/r5PsBV4FdwDuYs=' 'sha256-bKc3ooJLRK8uzmox2hqFF2xRsaBMT9lHwuYdkcKwUas='; style-src 'sha256-FhSj6sVwBA6/dBpXukPQ00MVRubG5v0asIU8UENUaHY='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Sheet inspector · Four corners or nine guides</title>
 <style>
 :root {
@@ -310,6 +310,50 @@ summary { font-weight: 600; width: fit-content }
   button, .channels button, .actions button, .toggle, select, input[type=number], summary { min-height: 44px }
   input[type=number] { font-size: 16px }
 }
+#edit-bar, #edit-results {
+  border-radius: 12px; padding: 12px 15px; border: 1px solid #b8d5ca; background: #f7fffa;
+  font-size: 13px; overflow-wrap: anywhere;
+}
+#edit-bar { grid-column: 1 / -1; grid-row: 1; min-width: 0 }
+#edit-results { margin-top: 12px }
+#edit-bar p, #edit-results p, #edit-list:not(:empty) { margin-top: 6px }
+#edit-bar .row, #edit-results .row { gap: 7px }
+#edit-bar button, #edit-results button {
+  padding: 6px 10px; white-space: normal; font-size: 13px; overflow-wrap: anywhere; max-width: 100%;
+}
+#edit-bar button:disabled, #edit-results button:disabled, #edit-depth:disabled { opacity: .48; cursor: default }
+#edit-bar [aria-pressed=true], #edit-list [aria-pressed=true] { color: white; background: #15574e }
+#edit-depth { width: 88px; padding-left: 6px; font: 16px var(--mono) }
+#edit-vertex { font: 600 13px var(--mono); min-width: 90px; text-align: center }
+.depth-step { display: flex; gap: 3px }
+.depth-step button { min-width: 35px }
+#edit-peak { margin-left: auto }
+#edit-message, #edit-report { font-weight: 600; color: var(--accent) }
+#edit-message.blocked { color: #983321 }
+#edit-hint, #edit-results p:last-child { color: var(--secondary) }
+#edit-risk, #edit-peak.large { color: #7d370c; background: #ffefd5; border-color: #e9b880 }
+#edit-risk { padding: 7px 10px; border-radius: 6px; font-weight: 580 }
+#edit-list button { font: 12px var(--mono); min-height: 34px; overflow-wrap: anywhere }
+#edit-stats { border-top: 1px solid var(--border); padding-top: 8px }
+#stats #edit-stats dd { font-size: 14px }
+#edit-points text { font: 600 10px var(--mono); fill: white; text-anchor: middle; dominant-baseline: central }
+#edit-points circle { stroke: white; stroke-width: 1.3; fill: #70418b }
+#edit-points .pending { fill: #9c460a }
+#workspace.picking .chart { outline: 2px solid #ffc981; outline-offset: 1px; cursor: crosshair }
+#workspace.picking .chart:focus-visible { outline-offset: 4px }
+@media (max-width: 760px) {
+  #edit-bar, #edit-results { padding: 10px }
+  #edit-peak { margin-left: 0 }
+  #edit-bar .row { gap: 6px }
+  #edit-vertex { min-width: auto }
+}
+@media (max-width: 545px) {
+  #edit-bar button, #edit-results button { padding-inline: 8px }
+  #edit-vertex { flex: 1 }
+  .depth-step { flex-basis: 100% }
+  #edit-depth { flex: 1 }
+}
+
 </style>
 </head>
 <body>
@@ -416,6 +460,10 @@ summary { font-weight: 600; width: fit-content }
         <svg aria-hidden="true" viewBox="0 0 22 12"><line x1="1" y1="8" x2="21" y2="4" stroke="#942773" stroke-width="2.5" stroke-dasharray="6 3"/></svg>
         <span id="alternative-name"></span>
       </label>
+      <label class="toggle" id="edit-toggle" hidden>
+        <input id="edit-show" type="checkbox" checked>
+        <svg aria-hidden="true" viewBox="0 0 22 12"><line x1="1" y1="6" x2="21" y2="6" stroke="#ad5111" stroke-width="2.6" stroke-dasharray="3 2"/></svg>Preview
+      </label>
       <label class="toggle"><input id="show-plane" type="checkbox" checked>
         <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 6H21" stroke="#956115" stroke-width="2" stroke-dasharray="6 3"/></svg>Zero offset
       </label>
@@ -440,6 +488,7 @@ summary { font-weight: 600; width: fit-content }
               <path class="cross" stroke="white" stroke-width="1.2" fill="none"/>
               <circle id="point" r="5.2" fill="none" stroke="#0b171d" stroke-width="3"/>
               <circle id="point-ring" r="5.2" stroke="white" stroke-width="1.6" fill="none"/>
+              <g id="edit-points"></g>
               <g id="pins" fill="#ffce76" stroke="#5b451e" stroke-width="1.1"></g>
             </svg>
             <span class="map-axis map-y start" aria-hidden="true">1</span>
@@ -466,6 +515,11 @@ summary { font-weight: 600; width: fit-content }
             <div><dt>M7 at fit</dt><dd id="m7-value"></dd></div>
             <div id="ct-stat" hidden><dt>CT at fit</dt><dd id="ct-value"></dd></div>
           </dl>
+          <dl id="edit-stats" hidden>
+            <div><dt>Original</dt><dd id="edit-original"></dd></div>
+            <div><dt>Preview</dt><dd id="edit-preview"></dd></div>
+            <div><dt>Shift</dt><dd id="edit-shift"></dd></div>
+          </dl>
           <dl id="comparison-stats" hidden>
             <div><dt id="alternative-title"></dt><dd><output id="alternative-offset"></output><span> vx</span></dd></div>
             <div><dt>Absolute Δ</dt><dd><output id="difference"></output><span> vx</span></dd></div>
@@ -473,6 +527,25 @@ summary { font-weight: 600; width: fit-content }
         </section>
       </div>
     </aside>
+    <section id="edit-bar" hidden aria-label="CT depth correction">
+      <div class="row wrap">
+        <button type="button" id="edit-pick" aria-pressed="false">Pick in CT</button>
+        <label id="edit-vertex" for="edit-depth"></label>
+        <div class="depth-step">
+          <button type="button" id="edit-down" aria-label="Previous quarter voxel">−</button>
+          <input id="edit-depth" type="number" step="0.25" min="-42" max="42" autocomplete="off"
+                 aria-label="Absolute normal depth in voxels" aria-describedby="edit-hint edit-message">
+          <button type="button" id="edit-up" aria-label="Next quarter voxel">+</button>
+        </div>
+        <button type="button" id="edit-commit" class="primary">Add point</button>
+        <button type="button" id="edit-remove">Remove</button>
+        <button type="button" id="edit-cancel">Cancel</button>
+        <button type="button" id="edit-undo">Undo</button>
+        <button type="button" id="edit-peak"></button>
+      </div>
+      <p id="edit-hint"></p>
+      <p id="edit-message" role="status"></p>
+    </section>
     <div class="sections">
       <div class="plot-key row spread">
         <div class="legend row"><span id="channel-name"></span><span>0</span><span id="intensity"></span><span id="maximum"></span></div>
@@ -482,6 +555,21 @@ summary { font-weight: 600; width: fit-content }
       <figure class="section" id="col-section"></figure>
     </div>
   </div>
+  <section id="edit-results" hidden aria-labelledby="edit-count">
+    <div class="row wrap spread">
+      <h2 id="edit-count"></h2>
+      <div class="row wrap">
+        <button id="edit-reset" type="button">Reset to four corners</button>
+        <button id="edit-download" type="button" class="primary">Download edits</button>
+      </div>
+    </div>
+    <div id="edit-list" class="row wrap" role="group" aria-label="Select a correction"></div>
+    <p id="edit-risk" role="status" hidden></p>
+    <p id="edit-report" role="status"></p>
+    <p>Only the source ID, mode and full point list are exported. An empty list restores the original fit.
+      Repeat the same <code>--editable</code> command with <code>--corrections FILE --review NEW</code>.
+      The native tool must still check the mesh faces. Inspect the new review in CT.</p>
+  </section>
   <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. <span id="pin-help"></span>
     <span id="comparison-note" hidden>Δ is the absolute offset difference along the local normal. Display changes leave the saved fit, scores and review flags intact.</span></p>
   <p class="sr" id="live" aria-live="polite" aria-atomic="true"></p>
@@ -494,6 +582,10 @@ summary { font-weight: 600; width: fit-content }
       <li id="ct-help">CT uses a separate 8-bit display window for each patch. Compare structures within a patch. Brightness can differ across patches.</li>
       <li>At-fit values interpolate the two neighboring depth samples. The overview rescales its offset colors to the largest absolute displacement, rounded up to a whole voxel. Colors describe displacement only.</li>
       <li>Priority ranks patches for review within comparable grids. Use the same scan and sampling setup. Mixed grid sizes or different guide layouts keep input order. Use the up and down arrows on a queue entry to move between readable files.</li>
+      <li id="edit-help" hidden>Corrections use absolute signed normal depths at rows and columns 17–65.
+        Follow the layer from the corners and check both CT cuts. To move a point, remove it and add it elsewhere.
+        The joint preview starts from the original four corners each time. The saved line, scores and flags
+        stay unchanged. Added points stay in this queue until you clear it or open new files. Download before leaving.</li>
       <li id="comparison-help" hidden>The solid line is the saved fit and the pink dashed line is the comparison. M7 and CT at fit sample the saved line. Largest difference selects the first maximum in row order, then column order, before display rounding. The difference map starts at zero and rounds its upper bound up to the nearest whole voxel, with a minimum scale of one voxel. A small difference does not establish accuracy.</li>
       <li id="weak-help" hidden>Show weak area jumps to the lowest mean M7 support among 49 candidate centers. Each mean uses a neighborhood up to 11 × 11 points, before rounding to display values. Check the original CT there.</li>
       <li>This is a visual review aid. It cannot certify a fit or edit your file. Drop a new export to replace this view. Clear or close the page to release the selected data. The viewer does not upload data or use browser storage.</li>
@@ -539,7 +631,7 @@ const CORNER_FORMAT = 'vc-corner-review-v1';
 const GUIDE_FORMAT = 'vc-guide-review-v1';
 const GUIDE_AXIS = [0, 80, 160];
 const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags',
-                        'surface_uuid','review_priority','weak_support_cell','fit_method','alternative_offsets']);
+                        'surface_uuid','review_priority','weak_support_cell','fit_method','alternative_offsets','editing']);
 
 class ReviewError extends Error {}
 
@@ -570,6 +662,98 @@ function readOffsets(source, size, fixed, nine, comparison) {
   requireReview(fixed.every(p => result[p] === 0), nine
     ? 'The offsets at all nine fixed guides must be zero.' : 'The offsets at all four corners must be zero.');
   return result;
+}
+
+// Joint preview in chart coordinates. Refit from the original four-corner
+// solution every time. The native command also checks the actual XYZ faces.
+const clickIndex = p => p.row*81+p.col;
+const interior = i => Number.isInteger(i) && i >= 16 && i <= 64;
+const quarter = v => Number.isFinite(v) && Math.abs(v) <= 42 && Number.isInteger(v*4);
+
+function fixedPreview(base, clicks) {
+  if (!clicks.length) return base;
+  const pins = [0,80,6480,6560].map(k => ({row:Math.floor(k/81),col:k%81,depth:0}))
+    .concat([...clicks].sort((a,b) => clickIndex(a)-clickIndex(b)));
+  const kernel = (r,c,p) => Math.exp(-((r-p.row)**2+(c-p.col)**2)/512);
+  const a = pins.map(p => pins.map(q => kernel(p.row,p.col,q)));
+  const norm = Math.max(...a.map(row => row.reduce((sum,v) => sum+v,0)));
+  const n = pins.length;
+  // Factor the symmetric kernel matrix. Check its infinity condition number
+  // even when the requested depths happen to agree with the baseline.
+  for (let i=0; i<n; ++i) {
+    for (let j=0; j<=i; ++j) {
+      for (let k=0; k<j; ++k) a[i][j] -= a[i][k]*a[j][k];
+      a[i][j] = i===j ? Math.sqrt(a[i][j]) : a[i][j]/a[j][j];
+    }
+  }
+  function solve(rhs) {
+    for (let i=0; i<n; ++i) {
+      for (let j=0; j<i; ++j) rhs[i] -= a[i][j]*rhs[j];
+      rhs[i] /= a[i][i];
+    }
+    for (let i=n-1; i>=0; --i) {
+      for (let j=i+1; j<n; ++j) rhs[i] -= a[j][i]*rhs[j];
+      rhs[i] /= a[i][i];
+    }
+    return rhs;
+  }
+  for (let i=0; i<n; ++i) {
+    const column = solve(pins.map((_,j) => Number(i===j)));
+    requireReview(norm*column.reduce((sum,v) => sum+Math.abs(v),0) <= 1e8,
+      'Unstable point layout. Space the points farther apart.');
+  }
+  const weights = solve(pins.map(p => p.depth-base[clickIndex(p)]));
+  const result = Float32Array.from(base);
+  if (weights.every(v => v===0)) return result;
+  const exact = new Map(pins.map(p => [clickIndex(p),p.depth]));
+  for (let k=0; k<result.length; ++k) {
+    let v = base[k];
+    for (let i=0; i<n; ++i) v += weights[i]*kernel(Math.floor(k/81),k%81,pins[i]);
+    if (exact.has(k)) {
+      requireReview(Math.abs(v-exact.get(k)) <= 1e-6, 'Unstable fit at a fixed point.');
+      v = exact.get(k);
+    }
+    requireReview(Math.abs(v) <= 42, 'The joint fit goes outside ±42 voxels. Revise the points.');
+    result[k] = v;
+  }
+  return result;
+}
+
+function changes(base, values) {
+  let peak=0, at=0, large=0;
+  for (let i=0; i<base.length; ++i) {
+    const shift = Math.abs(values[i]-base[i]);
+    if (shift >= 6) ++large;
+    if (shift > peak) { peak=shift; at=i; }
+  }
+  return {peak,at,large};
+}
+
+function readEditing(data, saved, fixed) {
+  function exact(obj, keys) {
+    return obj && typeof obj === 'object' && !Array.isArray(obj) &&
+      Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj,k));
+  }
+  requireReview(exact(data,['base_sha256','mode','clicks','baseline_offsets','max_change']) &&
+    data.mode === 'fixed' && typeof data.base_sha256 === 'string' && /^[a-f0-9]{64}$/.test(data.base_sha256),
+    'Expected fixed editing data with a lowercase SHA-256 source ID.');
+  const {clicks,base_sha256,mode} = data;
+  requireReview(Array.isArray(clicks) && clicks.length <= 5, 'Expected zero to five depth corrections.');
+  const ids = new Set(), positions = new Set();
+  for (const p of clicks) {
+    requireReview(exact(p,['id','row','col','depth']) && typeof p.id === 'string' &&
+      /^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(p.id) && interior(p.row) && interior(p.col) && quarter(p.depth),
+      'Invalid point. Use a short ID, an interior vertex and an absolute quarter-voxel depth.');
+    requireReview(!ids.has(p.id) && !positions.has(clickIndex(p)), 'Duplicate correction ID or position.');
+    requireReview(saved[clickIndex(p)] === p.depth, 'Saved depth does not match an active correction.');
+    ids.add(p.id);
+    positions.add(clickIndex(p));
+  }
+  const base = Float32Array.from(readOffsets(data.baseline_offsets,saved.length,fixed,false,false));
+  const preview = fixedPreview(base,clicks);
+  requireReview(preview.every((v,p) => Math.fround(saved[p]) === v) &&
+    changes(base,preview).peak === data.max_change, 'Saved offsets or peak shift disagree with the corrections.');
+  return {base,base_sha256,mode,clicks};
 }
 
 function readReview(raw) {
@@ -618,8 +802,14 @@ function readReview(raw) {
   }
   const m7 = decodeBytes(raw.m7_u8, size * DEPTH, 'M7');
   const ct = Object.hasOwn(raw, 'ct_u8') ? decodeBytes(raw.ct_u8, size * DEPTH, 'CT') : null;
+  let editing;
+  if (Object.hasOwn(raw,'editing')) {
+    requireReview(!nine && rows === 81 && cols === 81 && ct && !paired && fitMethod === 'phase',
+      'Editing requires one 81 × 81 four-corner phase fit with CT.');
+    editing = readEditing(raw.editing,h,fixed);
+  }
   return {format, rows, cols, h, flags, corners, fixed, m7, ct, extent:Math.ceil(extent), uuid, priority, weak,
-          explicit, fitMethod, alternative, largest, maxDifference};
+          explicit, fitMethod, alternative, largest, maxDifference, ...(editing ? {editing} : {})};
 }
 
 // In each row-major profile, slot 0 is −44 and slot 88 is +44.
@@ -664,6 +854,233 @@ const palettes = {
   difference: [[27,20,48], [149,48,119], [239,121,82], [255,238,152]],
   m7: [[9,22,30], [218,231,237]],
   ct: [[0,0,0], [255,255,255]]
+};
+
+// The reader's model stays immutable. Keep only accepted clicks and undo
+// snapshots when moving between files in this queue, never derived charts.
+let editor = null;
+const edit = key => el('edit-'+key);
+const selectedClick = () => editor.set.active.find(p => p.row === row && p.col === col);
+const inBounds = () => interior(row) && interior(col);
+const nextID = () => [...'ABCDE'].find(id => !editor.set.active.some(p => p.id === id));
+const vertex = p => 'R'+(p.row+1)+' C'+(p.col+1);
+const editPanels = ['bar','results','stats','help','toggle'];
+
+function openEditor() {
+  const {clicks} = model.editing;
+  const set = queue[current]?.edits || {active:clicks, undo:[]};
+  if (queue[current]) queue[current].edits = set;
+  editor = {set, picking:false};
+  for (const id of editPanels) edit(id).hidden = false;
+  const option = new Option('Preview shift','shift');
+  option.id = 'edit-layer';
+  el('layer').add(option);
+  el('fit-name').textContent = 'Saved fit';
+  if (clicks.length) {
+    el('alternative-toggle').hidden = false;
+    el('alternative-name').textContent = 'Original';
+    el('show-alternative').checked = true;
+  }
+  for (const {svg} of slices) {
+    const trace = svg.querySelector('.alternative').cloneNode(true);
+    trace.setAttribute('class','preview');
+    for (const line of trace.querySelectorAll('polyline')) line.setAttribute('stroke-dasharray','3 3');
+    trace.querySelector('polyline:last-of-type').setAttribute('stroke','#ffbd71');
+    trace.querySelector('circle').setAttribute('stroke','#ffbd71');
+    svg.appendChild(trace);
+  }
+  edit('show').checked = true;
+  refreshEdits();
+}
+
+function closeEditor() {
+  model.editing.base.fill(0);
+  editor.values?.fill(0);
+  editor = null;
+  for (const id of editPanels) edit(id).hidden = true;
+  for (const id of ['points','list','count','message','report','risk','hint','vertex','peak','original','preview','shift','commit'])
+    edit(id).replaceChildren();
+  edit('depth').value = edit('depth').placeholder = '';
+  edit('layer').remove();
+  el('workspace').classList.remove('picking');
+  for (const {svg} of slices) svg.querySelector('.preview').remove();
+}
+
+function paintEdits(x,y) {
+  const group = edit('points');
+  group.replaceChildren();
+  editor.pending.forEach((p,i) => {
+    const dot = document.createElementNS(mapSvg.namespaceURI,'circle');
+    const label = document.createElementNS(mapSvg.namespaceURI,'text');
+    dot.setAttribute('r',8);
+    if (p === editor.draft) dot.setAttribute('class','pending');
+    setPoint(dot,x(p.col),y(p.row));
+    label.setAttribute('x',x(p.col));
+    label.setAttribute('y',y(p.row));
+    label.textContent = i+1;
+    group.append(dot,label);
+  });
+}
+
+function updateEditPoint() {
+  const here = selectedClick(), k = row*81+col;
+  const {set,draft,values,error,picking} = editor;
+  const ready = channel === 'ct' && inBounds() && (here || set.active.length < 5);
+  edit('pick').setAttribute('aria-pressed',String(picking));
+  edit('pick').textContent = picking ? 'Stop picking' : 'Pick in CT';
+  el('workspace').classList.toggle('picking',picking);
+  edit('hint').textContent = picking
+    ? 'Click either CT cut to set an absolute depth at the nearest vertex. ↑ ↓ step by 0.25 vx. Enter accepts. Escape cancels.'
+    : 'Browse from the corners. Choose Pick in CT or enter a depth in voxels. Check the same layer in both cuts.';
+  edit('vertex').textContent = vertex({row,col})+' · vx';
+  const field = edit('depth');
+  if (!draft) field.value = here ? here.depth : '';
+  field.placeholder = signed(values?.[k] ?? model.h[k]);
+  field.disabled = edit('down').disabled = edit('up').disabled = !ready;
+  field.setAttribute('aria-invalid',String(!!draft && !quarter(draft.depth)));
+  edit('commit').disabled = !ready || !draft || !values;
+  edit('commit').textContent = here ? 'Replace '+here.id : 'Add '+(nextID() || 'point');
+  edit('remove').disabled = !here || !!draft;
+  edit('cancel').disabled = !draft && !picking;
+  edit('undo').disabled = !set.undo.length || !!draft;
+  edit('reset').disabled = !set.active.length || !!draft;
+  edit('original').textContent = signed(model.editing.base[k]);
+  edit('preview').textContent = values ? signed(values[k]) : '—';
+  edit('shift').textContent = values ? signed(values[k]-model.editing.base[k]) : '—';
+  [...edit('list').children].forEach((b,i) => b.setAttribute('aria-pressed',String(here===set.active[i])));
+  edit('message').classList.toggle('blocked',!!error);
+  edit('message').textContent = error || (channel !== 'ct' ? 'Switch to CT to place or accept a point.' :
+    !inBounds() ? 'Browse anywhere. Corrections require both row and column from 17 to 65.' :
+    !ready ? 'Five points active. Select a numbered point to replace or remove it.' :
+    draft ? 'Preview at '+vertex(draft)+' · '+signed(draft.depth)+' vx. Add or replace before moving. Moving discards this draft.' :
+    here && here.depth !== model.h[k] ? 'Local '+here.id+' at '+signed(here.depth)+' vx. Saved fit at '+
+      signed(model.h[k])+' vx. Download edits and rerun the command to apply.' :
+    'Signed depth from −42 to +42 in steps of 0.25. Shift is relative to the original four corners.');
+}
+
+function refreshEdits(draft=null) {
+  const {active} = editor.set;
+  const current = selectedClick();
+  editor.draft = draft;
+  const pending = draft ? (current ? active.map(p => p===current ? draft : p) : [...active,draft]) : active;
+  editor.pending = pending;
+  editor.values = editor.delta = null;
+  editor.error = '';
+  try {
+    requireReview(!draft || quarter(draft.depth),'Choose a multiple of 0.25 between −42 and +42 voxels.');
+    editor.values = fixedPreview(model.editing.base,pending);
+    editor.delta = changes(model.editing.base,editor.values);
+  } catch (error) {
+    editor.error = reason(error);
+  }
+  const {delta,values} = editor;
+  const big = !!delta?.large;
+  edit('toggle').hidden = !values || values.every((v,p) => v===Math.fround(model.h[p]));
+  edit('layer').disabled = edit('show').disabled = !values;
+  if (!values && el('layer').value === 'shift') el('layer').value = 'offset';
+  if (el('layer').value === 'shift') renderMap();
+  edit('peak').disabled = !delta?.peak || !!draft;
+  edit('peak').classList.toggle('large',big);
+  const peak = delta && !big && delta.peak.toFixed(2)==='6.00' ? '<6.00' : differenceLabel(delta?.peak || 0);
+  edit('peak').textContent = !delta ? 'No preview' : !delta.peak ? 'No shift' :
+    (big ? 'Large shift · ' : '')+'Peak '+peak+' vx · '+vertex({row:Math.floor(delta.at/81),col:delta.at%81});
+  edit('risk').hidden = !big;
+  edit('risk').textContent = big ? delta.large+(delta.large===1 ? ' vertex' : ' vertices')+
+    ' shifted ≥6 vx. Check for a neighboring sheet. '+
+    'The command requires --confirm-large-shift.' : '';
+  const local = JSON.stringify(active) !== JSON.stringify(model.editing.clicks);
+  edit('count').textContent = (local ? 'Local changes' : 'Saved points')+' · '+active.length+
+    ' of 5 · '+model.editing.base_sha256.slice(0,12)+'…';
+  edit('download').disabled = !values || !!draft;
+  edit('download').textContent = active.length ? 'Download edits' : 'Download reset';
+  edit('report').textContent = draft ? 'Pending point. Accept or cancel it before downloading.' : '';
+  edit('list').replaceChildren();
+  active.forEach((p,i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = (i+1)+' · '+p.id+' · '+vertex(p)+' · '+signed(p.depth)+' vx';
+    b.onclick = () => selectPoint(p.row,p.col);
+    edit('list').appendChild(b);
+  });
+  updateEditPoint();
+  schedulePaint();
+}
+
+function draftDepth(value, typed=false) {
+  if (!editor || edit('depth').disabled) return;
+  if (!typed) edit('depth').value = value;
+  edit('show').checked = true;
+  refreshEdits({id:selectedClick()?.id || nextID(),row,col,depth:value});
+}
+
+function stepDepth(step) {
+  if (!editor || edit('depth').disabled) return;
+  const input = edit('depth').valueAsNumber, p = row*81+col;
+  const start = Number.isFinite(input*4) ? input : editor.values?.[p] ?? model.h[p];
+  draftDepth((step>0 ? Math.floor(start*4)+1 : Math.ceil(start*4)-1)/4);
+}
+
+function placeDepth(host,direction,event) {
+  const rect = host.getBoundingClientRect();
+  const i = Math.floor(81*(event.clientX-rect.left)/rect.width);
+  const depth = ZERO+.5-DEPTH*(event.clientY-rect.top)/rect.height;
+  if (direction === 'column') selectPoint(row,i);
+  else selectPoint(i,col);
+  draftDepth(Math.abs(depth)>42 ? depth : Math.round(depth*4)/4);
+}
+
+function acceptEdits(list) {
+  const {set} = editor;
+  if (list) {
+    set.undo.push(set.active);
+    if (set.undo.length>100) set.undo.shift();
+    set.active = list;
+  } else set.active = set.undo.pop();
+  editor.picking = false;
+  refreshEdits();
+}
+
+edit('pick').onclick = () => {
+  editor.picking = !editor.picking;
+  setChannel('ct');
+};
+edit('depth').oninput = e => draftDepth(e.target.valueAsNumber,true);
+edit('depth').onkeydown = e => {
+  if (e.key==='Enter') edit('commit').click();
+  else if (e.key==='ArrowUp' || e.key==='ArrowDown') {
+    e.preventDefault();
+    stepDepth(e.key==='ArrowUp' ? 1 : -1);
+  }
+};
+edit('up').onclick = () => stepDepth(1);
+edit('down').onclick = () => stepDepth(-1);
+edit('commit').onclick = () => acceptEdits(editor.pending);
+edit('remove').onclick = () => acceptEdits(editor.set.active.filter(p => p!==selectedClick()));
+edit('undo').onclick = () => acceptEdits();
+edit('reset').onclick = () => acceptEdits([]);
+edit('cancel').onclick = () => { editor.picking=false; refreshEdits(); };
+window.addEventListener('keydown', e => {
+  if (editor && e.key==='Escape' && el('busy').hidden) edit('cancel').click();
+});
+edit('peak').onclick = () => {
+  const i = editor.delta.at;
+  selectPoint(Math.floor(i/81),i%81);
+};
+edit('show').onchange = schedulePaint;
+edit('download').onclick = () => {
+  if (!editor?.values || editor.draft) return;
+  const {base_sha256,mode} = model.editing, clicks = editor.set.active;
+  const receipt = {format:'vc-corner-edits-v1',base_sha256,mode,clicks};
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(receipt)+'\n'],{type:'application/json'}));
+  link.href = url;
+  link.download = 'edits-'+base_sha256.slice(0,12)+'-'+clicks.length+'-'+Date.now()+'.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url),2000);
+  edit('report').textContent = 'Receipt requested for '+clicks.length+
+    (clicks.length===1 ? ' point.' : ' points.')+' The saved surface is unchanged.';
 };
 
 function makeSection(id, across) {
@@ -719,9 +1136,14 @@ function gradient(palette) {
 function renderMap() {
   const {rows, cols, h, extent, alternative, maxDifference} = model;
   const layer = el('layer').value;
-  const palette = palettes[layer === 'signal' ? channel : layer];
+  const palette = palettes[layer === 'signal' ? channel : layer === 'shift' ? 'difference' : layer];
   let low = '0', high, caption;
-  if (layer === 'difference') {
+  if (layer === 'shift') {
+    const bound = Math.max(1,Math.ceil(editor.delta.peak));
+    raster(mapCanvas,cols,rows,palette,p => Math.abs(editor.values[p]-model.editing.base[p])/bound);
+    high = String(bound);
+    caption = 'Absolute shift from original · voxels';
+  } else if (layer === 'difference') {
     const bound = Math.max(1,Math.ceil(maxDifference));
     raster(mapCanvas,cols,rows,palette,p => Math.abs(h[p]-alternative[p])/bound);
     high = String(bound);
@@ -730,7 +1152,7 @@ function renderMap() {
     raster(mapCanvas,cols,rows,palette,p => 0.5 + 0.5 * (h[p] / extent));
     low = signed(-extent,0);
     high = signed(extent,0);
-    caption = 'Signed normal offset · voxels';
+    caption = editor ? 'Saved offset · voxels' : 'Signed normal offset · voxels';
   } else {
     raster(mapCanvas,cols,rows,palette,p => atFit(model[channel], h, p) / 255);
     high = channel === 'm7' ? '1' : '255';
@@ -765,6 +1187,7 @@ function paintMapCursor() {
     pins.appendChild(dot);
   }
   model.fixed.forEach((p,i) => setPoint(pins.children[i], x(p % model.cols), y(Math.floor(p/model.cols))));
+  if (editor) paintEdits(x,y);
 }
 
 function paintSection(section) {
@@ -813,15 +1236,19 @@ function paintSection(section) {
   for (const path of curve.querySelectorAll('path')) setPath(path,line);
   setPoint(curve.querySelector('circle'), x(varying), y(h[index(varying)]));
   const other = svg.querySelector('.alternative');
-  const visible = model.alternative && el('show-alternative').checked;
-  other.toggleAttribute('hidden',!visible);
-  if (visible) {
+  const secondary = model.alternative || (editor && model.editing.base);
+  const preview = svg.querySelector('.preview');
+  if (preview) drawOther(preview, !edit('toggle').hidden && edit('show').checked && editor.values);
+  drawOther(other, el('show-alternative').checked && secondary);
+  function drawOther(other, values) {
+    other.toggleAttribute('hidden',!values);
+    if (!values) return;
     const points = [];
     for (let i = 0; i < count; ++i)
-      points.push(x(i).toFixed(3) + ',' + y(model.alternative[index(i)]).toFixed(3));
+      points.push(x(i).toFixed(3) + ',' + y(values[index(i)]).toFixed(3));
     const trace = points.join(' ');
     for (const line of other.querySelectorAll('polyline')) line.setAttribute('points',trace);
-    setPoint(other.querySelector('circle'), x(varying), y(model.alternative[index(varying)]));
+    setPoint(other.querySelector('circle'), x(varying), y(values[index(varying)]));
   }
 }
 
@@ -842,6 +1269,7 @@ function differenceLabel(value) {
 
 function selectPoint(r, c) {
   if (!model) return;
+  const moved = r !== row || c !== col;
   row = clamp(r, model.rows);
   col = clamp(c, model.cols);
   el('row').value = row+1;
@@ -864,6 +1292,10 @@ function selectPoint(r, c) {
     compare = ' Saved '+methodLabel(model.fitMethod)+'. Comparison '+otherLabel(model.fitMethod)+
       ' offset '+alternate+' voxels. Absolute difference '+delta+' voxels.';
   }
+  if (editor) {
+    if (moved && editor.draft) refreshEdits();
+    else updateEditPoint();
+  }
   el('live').textContent = 'Row '+(row+1)+', column '+(col+1)+', offset '+offset+
     ' voxels. M7 score '+m7+(model.ct ? ', CT intensity '+ct : '')+'.'+
     (fixed ? ' '+el('pin-label').textContent+'.' : '')+compare;
@@ -873,6 +1305,10 @@ function selectPoint(r, c) {
 function setChannel(name) {
   if (!model || (name === 'ct' && !model.ct)) return;
   channel = name;
+  if (editor) {
+    if (name !== 'ct') editor.picking = false;
+    updateEditPoint();
+  }
   const m7 = name === 'm7';
   el('m7').setAttribute('aria-pressed',String(m7));
   el('ct').setAttribute('aria-pressed',String(!m7));
@@ -913,6 +1349,7 @@ function showFlags(page) {
 }
 
 function disposeData() {
+  if (editor) closeEditor();
   if (model) {
     model.m7.fill(0);
     if (model.ct) model.ct.fill(0);
@@ -1025,7 +1462,8 @@ function openReview(next, isExample, focus=false) {
   el('ct-help').hidden = el('channels').hidden = el('ct-stat').hidden = !ct;
   el('m7-only').hidden = Boolean(ct);
   showFlags(0);
-  setChannel('m7');
+  if (model.editing) openEditor();
+  setChannel(editor ? 'ct' : 'm7');
   selectPoint(Math.floor(rows/2), Math.floor(cols/2));
   if (focus) el('workspace').focus({preventScroll:true});
 }
@@ -1073,6 +1511,7 @@ async function offsetIdentity(review) {
   requireReview(globalThis.crypto?.subtle,
     'This browser cannot verify method offsets in a queue. Open the file individually.');
   const fields = review.alternative ? [review.h, review.alternative] : [review.h];
+  if (review.editing) fields.push(review.editing.base,review.m7,review.ct);
   const hashes = [];
   for (const values of fields) {
     const bytes = await crypto.subtle.digest('SHA-256',values);
@@ -1095,7 +1534,7 @@ async function readFile(file, queued=false) {
     });
     requireReview(reader === active, 'Read cancelled.');
     const review = readReview(JSON.parse(active.result));
-    if (queued && review.explicit) {
+    if (queued && (review.explicit || review.editing)) {
       review.hashes = await offsetIdentity(review);
       requireReview(reader === active, 'Read cancelled.');
     }
@@ -1117,7 +1556,7 @@ function scoreLabel({priority}, compact=false) {
 }
 
 // Keep file handles and metadata only. The compact flag label is not an identity check.
-function summary({format, rows, cols, uuid, priority, flags, weak, ct, explicit, fitMethod, alternative, hashes}) {
+function summary({format, rows, cols, uuid, priority, flags, weak, ct, explicit, fitMethod, alternative, hashes, editing}) {
   const first = flags.slice(0,3).map(flag => shortText(flag,64) || '(Blank flag)');
   const label = flags.length+' flag'+(flags.length === 1 ? '' : 's');
   const metadata = [weak, Boolean(ct), flags];
@@ -1125,6 +1564,10 @@ function summary({format, rows, cols, uuid, priority, flags, weak, ct, explicit,
   if (explicit) {
     metadata.push(fitMethod, Boolean(alternative), hashes);
     entry.method = 'Saved '+methodLabel(fitMethod)+(alternative ? ' · Compare '+otherLabel(fitMethod) : '');
+  }
+  if (editing) {
+    metadata.push(editing.base_sha256,editing.mode,editing.clicks,hashes);
+    entry.method = 'Editable · '+editing.clicks.length+' saved';
   }
   entry.metadata = JSON.stringify(metadata);
   return entry;
@@ -1377,6 +1820,16 @@ function bindPicker(host, direction) {
     const area = host.getBoundingClientRect();
     const x = (event.clientX - area.left) / area.width;
     const y = (event.clientY - area.top) / area.height;
+    if (editor && direction === 'map' && event.type === 'pointerdown') {
+      // The visible marker is wider than a grid cell. Prefer the closest
+      // active point on first contact, then allow ordinary drag navigation.
+      let nearest = null, distance = 8;
+      for (const p of editor.set.active) {
+        const d = Math.hypot((x-(p.col+.5)/81)*area.width,(y-(p.row+.5)/81)*area.height);
+        if (d <= distance) { distance=d; nearest=p; }
+      }
+      if (nearest) return selectPoint(nearest.row,nearest.col);
+    }
     if (direction === 'map') selectPoint(Math.floor(y*model.rows), Math.floor(x*model.cols));
     else if (direction === 'column') selectPoint(row, Math.floor(x*model.cols));
     else selectPoint(Math.floor(x*model.rows),col);
@@ -1385,6 +1838,10 @@ function bindPicker(host, direction) {
     if (!model || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     host.focus({preventScroll:true});
+    if (direction !== 'map' && editor?.picking) {
+      placeDepth(host,direction,event);
+      return;
+    }
     pointer = event.pointerId;
     host.setPointerCapture(pointer);
     pick(event);
@@ -1400,6 +1857,12 @@ function bindPicker(host, direction) {
   host.addEventListener('keydown', event => {
     if (!model || event.altKey || event.metaKey || event.ctrlKey) return;
     const k = event.key, delta = event.shiftKey ? 10 : 1;
+    if (direction !== 'map' && editor?.picking && ['ArrowDown','ArrowUp','Enter'].includes(k)) {
+      event.preventDefault();
+      if (k === 'Enter') el('edit-commit').click();
+      else stepDepth(k === 'ArrowUp' ? 1 : -1);
+      return;
+    }
     if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home','End','PageUp','PageDown'].includes(k))
       return;
     event.preventDefault();
