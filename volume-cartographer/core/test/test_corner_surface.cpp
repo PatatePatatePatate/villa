@@ -43,7 +43,7 @@ struct Fixture {
         }
     }
 
-    auto open() const { return openCornerVolume(root, options.volumeUuid); }
+    auto open() const { return openCornerVolume(root, options.volumeUuid).array; }
 };
 } // namespace
 
@@ -75,6 +75,47 @@ TEST_CASE("A rectangular M7 fit round-trips exactly through tifxyz and keeps its
     CHECK(read.metadata().extra.at("volume_uuid") == "synthetic");
     CHECK(read.metadata().extra.at("corner_fit").at("m7_support") == 1.0);
     CHECK_THROWS(vcr::tifxyz::write(path, out, settings));
+}
+
+TEST_CASE("Inspection keeps CT out of the fit and uses depth-fastest samples")
+{
+    Fixture f;
+    const auto volume = f.open();
+    const auto expected = surfaceFromCorners(plane, *volume, f.options);
+    CornerInspection review;
+    const auto proposed = surfaceFromCorners(plane, *volume, f.options, &review);
+    CHECK(proposed.xyz() == expected.xyz());
+    REQUIRE(review.offsets.size() == 23 * 30);
+    REQUIRE(review.m7.size() == 23 * 30 * 89);
+    CHECK(review.ct.empty());
+    for (int i = 0; i < 23 * 30; ++i) {
+        CHECK(review.m7[89 * i + 44] == 255);
+        CHECK(review.m7[89 * i + 43] == 0);
+        CHECK(std::abs(review.offsets[i]) < 0.1);
+    }
+
+    vcr::zarr::CreateOptions cfg;
+    cfg.shape = cfg.chunks = {104, 56, 80};
+    cfg.compressor = "none";
+    cfg.dtype = "<u2";
+    const auto root = f.tmp.path / "ct.zarr";
+    auto writer = vcr::zarr::Writer::create(root / "0", cfg);
+    std::vector<std::uint16_t> ct(104 * 56 * 80);
+    for (int z = 0; z < 104; ++z)
+        std::fill_n(ct.begin() + z * 56 * 80, 56 * 80, 1000 + z * 90);
+    writer.writeChunk({0, 0, 0}, reinterpret_cast<const std::uint8_t*>(ct.data()), ct.size() * sizeof(ct[0]));
+    auto scan = openCornerVolume(root, f.options.volumeUuid).array;
+    const auto inspected = surfaceFromCorners(plane, *volume, f.options, &review, scan.get());
+    CHECK(inspected.xyz() == expected.xyz());
+    REQUIRE(review.ct.size() == review.m7.size());
+    CHECK(review.ct.front() == 0);
+    CHECK(review.ct[88] == 255);
+    CHECK(review.ct[44] >= 127);
+    CHECK(review.ct[44] <= 128);
+    CHECK_THROWS_AS(surfaceFromCorners(plane, *volume, f.options, nullptr, scan.get()), std::invalid_argument);
+    CHECK_THROWS_AS(surfaceFromCorners(plane, *scan, f.options), std::invalid_argument);
+    scan->placement.offset[0] = 4;
+    CHECK_THROWS_AS(surfaceFromCorners(plane, *volume, f.options, &review, scan.get()), std::invalid_argument);
 }
 
 TEST_CASE("Trilinear sampling at saturation on a tilted subvoxel lattice")

@@ -3,11 +3,13 @@
 
 #include <boost/program_options.hpp>
 #include <vc_reader/cache.hpp>
+#include <vc_reader/publication.hpp>
 #include <vc_reader/tifxyz.hpp>
 #include <vc_reader/zarr.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -18,9 +20,45 @@
 namespace fs = std::filesystem;
 namespace po = boost::program_options;
 
+namespace {
+void requireOutside(const fs::path& input, const fs::path& dest)
+{
+    const auto source = fs::canonical(input);
+    if (std::mismatch(source.begin(), source.end(), dest.begin(), dest.end()).first == source.end())
+        throw std::invalid_argument("keep the output outside each input array");
+}
+
+void saveInspection(fs::path folder, const vc::snap::CornerInspection& review,
+                    vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
+{
+    // Keep absolute coordinates and IDs in tifxyz only. The profile samples
+    // still contain private scan material.
+    const auto& fit = surface.metadata().extra.at("corner_fit");
+    nlohmann::json result = {
+        {"format", "vc-corner-review-v1"}, {"rows", fit.at("rows")}, {"cols", fit.at("cols")},
+        {"flags", fit.at("flags")}, {"offsets", review.offsets}, {"m7_u8", review.m7}};
+    if (!review.ct.empty()) result["ct_u8"] = review.ct;
+    // Publish the review and the exact surface together. Neither is visible
+    // under the requested name until both are complete.
+    if (!folder.has_filename()) folder = folder.parent_path();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto stage = folder.parent_path() / (".vc_corner_review_" + std::to_string(stamp));
+    if (!fs::create_directory(stage)) throw std::runtime_error("cannot stage the local review");
+    try {
+        vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
+        vcr::tifxyz::write(stage / "proposal.tifxyz", surface, settings);
+        vcr::files::publishPath(stage, folder, false);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(stage, ignored);
+        throw;
+    }
+}
+} // namespace
+
 int main(int argc, char** argv)
 {
-    std::string input, m7, output;
+    std::string input, m7, ct, output, review;
     std::vector<std::string> selected;
     vc::snap::CornerOptions options;
     bool dryRun = false;
@@ -38,6 +76,8 @@ int main(int argc, char** argv)
         ("cols", po::value<int>(), "Knot columns (21 to 181). Default uses the mean side length")
         ("allow-sparse", po::bool_switch(&options.allowSparse), "Treat absent M7 chunks as intentional Zarr fill")
         ("output,o", po::value(&output), "New tifxyz directory outside the M7 array")
+        ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json")
+        ("ct", po::value(&ct), "Optional aligned level-zero CT store for --review only")
         ("dry-run", po::bool_switch(&dryRun), "Print diagnostics without writing a surface");
     try {
         po::variables_map args;
@@ -49,12 +89,16 @@ int main(int argc, char** argv)
         po::notify(args);
         if (selected.size() != 4) throw std::invalid_argument("specify four ordered --ids");
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
-        if (dryRun != output.empty()) throw std::invalid_argument("choose either --output or --dry-run");
+        if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
+            throw std::invalid_argument("choose one of --output, --review or --dry-run");
+        if (args.count("ct") && (review.empty() || !fs::is_directory(ct) || fs::equivalent(ct, m7)))
+            throw std::invalid_argument("supply a distinct CT directory with --review only");
         if (!dryRun) {
-            if (fs::exists(fs::symlink_status(output))) throw std::invalid_argument("output already exists");
-            const auto source = fs::canonical(m7), dest = fs::weakly_canonical(fs::absolute(output));
-            if (std::mismatch(source.begin(), source.end(), dest.begin(), dest.end()).first == source.end())
-                throw std::invalid_argument("keep the output outside the input array");
+            const fs::path target = review.empty() ? output : review;
+            if (fs::exists(fs::symlink_status(target))) throw std::invalid_argument("output already exists");
+            const auto dest = fs::weakly_canonical(fs::absolute(target));
+            requireOutside(m7, dest);
+            if (!ct.empty()) requireOutside(ct, dest);
         }
         std::optional<double> scale;
         if (args.count("source-scale")) scale = args.at("source-scale").as<double>();
@@ -67,7 +111,11 @@ int main(int argc, char** argv)
         cache.memoryBytes = 256u << 20;
         vcr::cache::configureProcessCaches(cache);
         const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid);
-        auto surface = vc::snap::surfaceFromCorners(corners, *volume, options);
+        const auto scan = ct.empty() ? vc::snap::CornerVolume{}
+                                      : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume);
+        vc::snap::CornerInspection profile;
+        auto surface = vc::snap::surfaceFromCorners(corners, *volume.array, options,
+                                                    review.empty() ? nullptr : &profile, scan.array.get());
         auto& meta = surface.metadata().extra;
         meta["corner_fit"]["point_ids"] = ids;
         meta["corner_fit"]["anchors_xyz_level0"] = corners;
@@ -79,7 +127,13 @@ int main(int argc, char** argv)
             settings.tile.reset();
             settings.compression = "none";
             settings.workers = 1;
-            vcr::tifxyz::write(output, surface, settings);
+            if (review.empty()) {
+                vcr::tifxyz::write(output, surface, settings);
+            } else {
+                saveInspection(review, profile, surface, settings);
+                std::cerr << "Keep the local review profiles private.\n";
+            }
+            std::cerr << "Saved surface UUID " << surface.metadata().uuid << '\n';
         }
         // Keep private point coordinates inside the local output.
         auto diagnostics = meta.at("corner_fit");

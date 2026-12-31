@@ -86,18 +86,34 @@ Chart scaffold(const CornerCoordinates& corners, const CornerOptions& options)
     return chart;
 }
 
-void checkDecode(const vcr::zarr::OpenedArray& m7)
+void checkVolume(const vcr::zarr::OpenedArray& volume, bool ct)
+{
+    if (!volume.array || volume.meta.shape.size() != 3 || volume.meta.type.kind != 'u' ||
+        (volume.meta.type.itemsize != 1 && (!ct || volume.meta.type.itemsize != 2)) ||
+        volume.placement.scale != std::array<double, 3>{1, 1, 1} ||
+        volume.placement.offset != std::array<double, 3>{0, 0, 0}) {
+        throw std::invalid_argument(ct ? "expected uint8 or uint16 ZYX CT registered at level zero"
+                                       : "expected uint8 ZYX M7 registered at level zero");
+    }
+    const auto& spec = volume.array->spec();
+    if (volume.meta.chunks.size() != 3 || volume.meta.chunks != spec.chunks || volume.meta.shape != spec.shape ||
+        spec.itemsize != volume.meta.type.itemsize ||
+        std::any_of(spec.chunks.begin(), spec.chunks.end(), [](auto c) { return c <= 0; }))
+        throw std::invalid_argument("sample grid does not match the stored array");
+}
+
+void checkDecode(const vcr::zarr::OpenedArray& volume, const char* channel)
 {
     // The reader can substitute fill for a damaged chunk. That is never
     // intentional sparsity, even when the caller allows absent chunks.
-    if (m7.array->stats().corrupt.load())
-        throw std::runtime_error("damaged M7 chunk: " + m7.array->last_corrupt_chunk());
+    if (volume.array->stats().corrupt.load())
+        throw std::runtime_error(std::string("damaged ") + channel + " chunk: " + volume.array->last_corrupt_chunk());
 }
 
 // Zarr legitimately represents an absent chunk by fill. For a local subset
 // that can also mean an incomplete download. Require the whole bounding
 // box of the trilinear footprint unless the user declares intentional sparsity.
-void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool allowSparse)
+void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& volume, bool allowSparse, const char* channel)
 {
     std::array<std::int64_t, 3> lo{}, hi{};
     for (int d = 0; d < 3; ++d) {
@@ -107,10 +123,10 @@ void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool all
             lower = std::min(lower, chart.xyz[i] - step);
             upper = std::max(upper, chart.xyz[i] + step);
         }
-        if (!(lower >= 0 && upper <= m7.meta.shape[d] - 1)) {
-            throw std::out_of_range("the complete normal search must be inside the M7 volume");
+        if (!(lower >= 0 && upper <= volume.meta.shape[d] - 1)) {
+            throw std::out_of_range("the complete normal search must be inside the volume");
         }
-        const auto chunk = m7.meta.chunks[d];
+        const auto chunk = volume.meta.chunks[d];
         lo[d] = static_cast<std::int64_t>(std::floor(lower)) / chunk;
         hi[d] = static_cast<std::int64_t>(std::ceil(upper)) / chunk;
     }
@@ -118,42 +134,72 @@ void checkSupport(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool all
     for (auto z = lo[0]; z <= hi[0]; ++z)
         for (auto y = lo[1]; y <= hi[1]; ++y)
             for (auto x = lo[2]; x <= hi[2]; ++x)
-                if (!m7.array->chunk({z, y, x})) {
-                    checkDecode(m7);
-                    throw std::runtime_error("missing M7 chunk at ZYX " + std::to_string(z) + "," +
+                if (!volume.array->chunk({z, y, x})) {
+                    checkDecode(volume, channel);
+                    throw std::runtime_error(std::string("missing ") + channel + " chunk at ZYX " + std::to_string(z) + "," +
                         std::to_string(y) + "," + std::to_string(x) + " in the search box");
                 }
 }
 
-std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& m7)
+std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& volume, const char* channel)
 {
     vcr::grid::Request request;
-    request.levels = {vcr::zarr::gridLevel(m7)};
+    request.levels = {vcr::zarr::gridLevel(volume)};
     request.reportInside = true;
     request.offsets.resize(layers);
     for (int k = 0; k < layers; ++k) request.offsets[k] = static_cast<float>(k - radius);
     const vcr::grid::Points grid{chart.xyz.data(), chart.normals.data(), chart.cols, chart.rows};
     const auto result = vcr::grid::sample(grid, request);
-    checkDecode(m7);
+    checkDecode(volume, channel);
     const int count = chart.rows * chart.cols;
     if (result.inside.size() != std::size_t(count) ||
         std::find(result.inside.begin(), result.inside.end(), 0) != result.inside.end()) {
-        throw std::out_of_range("missing or out-of-volume M7 sample");
+        throw std::out_of_range("missing or out-of-volume sample");
     }
+    const float fullScale = volume.meta.type.itemsize == 1 ? 255.f : 65535.f;
     std::vector<float> stack(count * layers);
-    // At saturation the float trilinear sum can overshoot 255 by a few
+    // At saturation the float trilinear sum can exceed the type limit by a few
     // ulps. Only trim numerical noise, keeping non-finite samples invalid.
     if (result.values.size() != stack.size())
         throw std::runtime_error("incomplete sample stack");
     for (int k = 0; k < layers; ++k) {
         for (int i = 0; i < count; ++i) {
-            const float s = result.values[k * count + i] / 255.0f;
+            const float s = result.values[k * count + i] / fullScale;
             if (!(s >= -1e-6f && s <= 1.0f + 1e-6f))
-                throw std::runtime_error("M7 interpolation outside the uint8 range");
+                throw std::runtime_error("interpolation outside the unsigned sample range");
             stack[i * layers + k] = std::clamp(s, 0.0f, 1.0f);
         }
     }
     return stack;
+}
+
+std::vector<std::uint8_t> displayBytes(const std::vector<float>& input, bool window)
+{
+    // One window for the whole CT patch keeps brightness comparable across
+    // sections. For the M7 display always use the full probability range.
+    float lo = 0.f, hi = 1.f;
+    if (window) {
+        auto sorted = input;
+        const auto tail = sorted.size() / 200;
+        std::nth_element(sorted.begin(), sorted.begin() + tail, sorted.end());
+        lo = sorted[tail];
+        std::nth_element(sorted.begin(), sorted.end() - tail - 1, sorted.end());
+        hi = sorted[sorted.size() - tail - 1];
+        // A constant volume can still acquire a few ulps of interpolation
+        // noise. Never stretch this into a high-contrast false structure.
+        constexpr float minSpan = 8 * std::numeric_limits<float>::epsilon();
+        if (hi - lo <= minSpan) {
+            const auto extrema = std::minmax_element(input.begin(), input.end());
+            lo = *extrema.first;
+            hi = *extrema.second;
+        }
+        if (hi - lo <= minSpan) throw std::invalid_argument("no contrast in the CT search volume");
+    }
+    std::vector<std::uint8_t> output(input.size());
+    std::transform(input.begin(), input.end(), output.begin(), [lo, hi](float x) {
+        return static_cast<std::uint8_t>(std::lround(255 * std::clamp((x - lo) / (hi - lo), 0.f, 1.f)));
+    });
+    return output;
 }
 
 // Test the two triangles on each diagonal against the corresponding
@@ -184,23 +230,23 @@ double checkFaces(const Chart& chart, const std::vector<float>& xyz)
 
 } // namespace
 
-std::shared_ptr<vcr::zarr::OpenedArray> openCornerVolume(
-    const std::filesystem::path& path, const std::string& volumeUuid)
+CornerVolume openCornerVolume(
+    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference)
 {
     namespace fs = std::filesystem;
     const auto root = fs::canonical(path);
     if (!fs::is_directory(root) || volumeUuid.empty())
-        throw std::invalid_argument("expected local M7 directory and volume ID");
+        throw std::invalid_argument("expected local array directory and volume ID");
     // openArray(level) would silently assign the identity placement even
     // to a reduced level. Resolve the physical level from its store instead.
     for (auto p = root.parent_path(); p != p.root_path(); p = p.parent_path()) {
         if (vcr::zarr::isLocalZarrNode(p) || p.extension() == ".zarr")
-            throw std::invalid_argument("pass the M7 store root, not a child of " + p.string());
+            throw std::invalid_argument("pass the Zarr store root, not a child of " + p.string());
     }
     vcr::zarr::OpenOptions local;
     local.threads = 1;
     vcr::sources::Source source;
-    source.id = "m7";
+    source.id = "corner-input";
     source.axes = std::vector<std::string>{"z", "y", "x"};
     source.storage.location = root.string();
     source.storage.format = "zarr";
@@ -210,13 +256,13 @@ std::shared_ptr<vcr::zarr::OpenedArray> openCornerVolume(
         objects::mergeGeometryCoordinates(objects::volumeCoordinates(volumeUuid, 1),
                                           objects::sourceGeometryCoordinates(attrs));
         if (attrs.contains("origin_xyz") && attrs.at("origin_xyz") != nlohmann::json::array({0, 0, 0}))
-            throw std::invalid_argument("cropped M7 origin is unsupported");
+            throw std::invalid_argument("cropped volume origin is unsupported");
         if (attrs.contains("coordinateTransformations")) {
             const auto& transforms = attrs.at("coordinateTransformations");
-            if (!transforms.is_array()) throw std::invalid_argument("invalid M7 coordinate transformations");
+            if (!transforms.is_array()) throw std::invalid_argument("invalid volume coordinate transformations");
             const auto grid = vcr::sources::storageTransform({"z", "y", "x"}, {}, {transforms});
             if (grid.transform && grid.transform->forward != vcr::catalog::Affine::identity())
-                throw std::invalid_argument("M7 coordinates must be native level-zero voxels");
+                throw std::invalid_argument("volume coordinates must be native level-zero voxels");
         }
     };
     if (!vcr::zarr::isArrayNode(root.string(), local)) {
@@ -233,35 +279,52 @@ std::shared_ptr<vcr::zarr::OpenedArray> openCornerVolume(
         throw std::invalid_argument("expected a scalar ZYX array");
     checkFrame(vcr::zarr::arrayAttributes(*opened, local));
     const auto& resolved = reader.resolved();
+    CornerVolume input{opened, std::nullopt};
     // Storage spacing in physical units does not change level-zero indices.
     // Reject shifted origins and non-identity transforms in voxel units.
     if (resolved.storageFromArray) {
         const auto& t = resolved.storageFromArray->forward;
         if (t(0, 3) != 0 || t(1, 3) != 0 || t(2, 3) != 0 ||
             (!resolved.storageUnits && t != vcr::catalog::Affine::identity()))
-            throw std::invalid_argument("M7 coordinate frame is shifted or rescaled");
+            throw std::invalid_argument("volume coordinate frame is shifted or rescaled");
+        if (resolved.storageUnits) {
+            // The reader converts dimensional NGFF transforms to micrometers.
+            if (*resolved.storageUnits != "micrometer")
+                throw std::invalid_argument("unsupported physical spacing units");
+            input.spacingUm = std::array<double, 3>{t(0, 0), t(1, 1), t(2, 2)};
+            for (int d = 0; d < 3; ++d) {
+                const double size = (*input.spacingUm)[d];
+                if (!std::isfinite(size) || size <= 0)
+                    throw std::invalid_argument("invalid physical voxel spacing");
+                if (reference && reference->spacingUm) {
+                    const double other = (*reference->spacingUm)[d];
+                    if (std::abs(size - other) > 1e-6 * std::max(size, other))
+                        throw std::invalid_argument("CT and M7 physical voxel spacing must match");
+                }
+            }
+        }
     }
-    return opened;
+    return input;
 }
 
 vcr::tifxyz::Surface surfaceFromCorners(
-    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options)
+    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
-    if (!m7.array || m7.meta.shape.size() != 3 || m7.meta.type.kind != 'u' ||
-        m7.meta.type.itemsize != 1 || m7.placement.scale != std::array<double, 3>{1, 1, 1} ||
-        m7.placement.offset != std::array<double, 3>{0, 0, 0}) {
-        throw std::invalid_argument("a scalar uint8 ZYX array registered at level zero is required");
+    if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
+    checkVolume(m7, false);
+    if (ct) {
+        checkVolume(*ct, true);
+        if (ct->meta.shape != m7.meta.shape)
+            throw std::invalid_argument("CT and M7 level-zero shapes must match");
     }
     const auto& spec = m7.array->spec();
-    if (m7.meta.chunks.size() != 3 || m7.meta.chunks != spec.chunks || m7.meta.shape != spec.shape ||
-        spec.itemsize != 1 || std::any_of(spec.chunks.begin(), spec.chunks.end(), [](auto c) { return c <= 0; }))
-        throw std::invalid_argument("M7 grid does not match the stored array");
     if (options.allowSparse && spec.fill != std::vector<std::uint8_t>{0})
         throw std::invalid_argument("sparse M7 must use zero as its missing-chunk fill");
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
     const auto chart = scaffold(corners, options);
-    checkSupport(chart, m7, options.allowSparse);
-    const auto stack = profiles(chart, m7);
+    checkSupport(chart, m7, options.allowSparse, "M7");
+    const auto stack = profiles(chart, m7, "M7");
     const int h = chart.rows, w = chart.cols;
     const auto offsets = fitCornerPhase(h, w, stack);
     std::vector<float> xyz = chart.xyz;
@@ -290,6 +353,16 @@ vcr::tifxyz::Surface surfaceFromCorners(
     if (support < .70) flags.emplace_back("weak M7 support");
     if (atLimit) flags.emplace_back("normal search limit reached");
     if (maxStep > 3.5f) flags.emplace_back("large adjacent changes in depth");
+    if (inspection) {
+        CornerInspection review;
+        review.offsets = offsets;
+        review.m7 = displayBytes(stack, false);
+        if (ct) {
+            checkSupport(chart, *ct, false, "CT");
+            review.ct = displayBytes(profiles(chart, *ct, "CT"), true);
+        }
+        *inspection = std::move(review);
+    }
     vcr::tifxyz::Metadata meta;
     meta.scale = {1.0 / pitch, 1.0 / pitch};
     meta.extra = {

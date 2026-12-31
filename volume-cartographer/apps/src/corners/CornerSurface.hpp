@@ -3,10 +3,12 @@
 #include <vc_reader/tifxyz.hpp>
 #include <vc_reader/zarr.hpp>
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace vc::snap {
 
@@ -21,12 +23,26 @@ struct CornerOptions {
     bool allowSparse = false;
 };
 
-// Select the physical level zero of a local pyramid or a standalone array.
+struct CornerVolume {
+    std::shared_ptr<vcr::zarr::OpenedArray> array;
+    std::optional<std::array<double, 3>> spacingUm;
+};
+
+// Select level zero and check known physical voxel sizes against the reference.
 // The caller is responsible for registration when the source lacks metadata.
-[[nodiscard]] std::shared_ptr<vcr::zarr::OpenedArray> openCornerVolume(
-    const std::filesystem::path& path, const std::string& volumeUuid);
+[[nodiscard]] CornerVolume openCornerVolume(
+    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference = nullptr);
+
+// Optional local review data. Only the M7 profiles enter the optimizer.
+// Each vertex owns 89 consecutive display values at offsets -44 through +44.
+struct CornerInspection {
+    std::vector<float> offsets;
+    std::vector<std::uint8_t> m7;
+    std::vector<std::uint8_t> ct;
+};
 
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromCorners(
-    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options);
+    const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
 
 } // namespace vc::snap
