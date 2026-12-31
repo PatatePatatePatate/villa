@@ -130,7 +130,7 @@ void reslice(const po::variables_map& args, const po::parsed_options& command,
 {
     // Reject even explicitly disabled fitting flags. No CLI option here
     // should silently suggest a new surface will be computed.
-    constexpr std::string_view allowed[] = {"reslice", "section-at", "sections-from",
+    constexpr std::string_view allowed[] = {"reslice", "section-at", "sections-from", "transects",
                                              "ct", "volume-uuid", "review", "cache-mib"};
     for (const auto& opt : command.options)
         if (std::find(std::begin(allowed), std::end(allowed), opt.string_key) == std::end(allowed))
@@ -145,7 +145,7 @@ void reslice(const po::variables_map& args, const po::parsed_options& command,
     if (args.count("sections-from")) request = args.at("sections-from").as<std::string>();
     const auto scan = vc::snap::openCornerVolume(ct, options.volumeUuid, nullptr, decodedCache(cacheMiB));
     const auto result = vc::snap::section::resliceGuidePatches(
-        paths, scan, options.volumeUuid, options.sectionAt, request);
+        paths, scan, options.volumeUuid, options.sectionAt, request, args.at("transects").as<bool>());
     publishReview(target, [&](const fs::path& stage) { writeSections(stage / "ct.json", result); });
     nlohmann::json info = {{"shape", result.at("shape")}, {"surface_uuid", result.at("surface_uuid")},
                             {"sections", result.at("sections").size()}};
@@ -182,6 +182,8 @@ int main(int argc, char** argv)
             "Also save each alternate mesh from --compare-guides in the review")
         ("reslice", po::value(&savedFits)->multitoken(),
             "Use 1 to 4 saved guide tifxyz directories in order, with --ct, --review and section locations")
+        ("transects", po::bool_switch(),
+            "With --reslice also show CT along each requested guide row and column")
         ("sections-from", po::value<std::string>(),
             "Use the inspector's section request JSON with --reslice instead of --section-at")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
@@ -240,6 +242,8 @@ int main(int argc, char** argv)
             reslice(args, command, savedFits, options, ct, review, cacheMiB);
             return 0;
         }
+        if (args.at("transects").as<bool>())
+            throw std::invalid_argument("--transects requires --reslice");
         if (args.count("sections-from"))
             throw std::invalid_argument("--sections-from requires --reslice");
         for (const char* key : {"points", "ids", "m7"})

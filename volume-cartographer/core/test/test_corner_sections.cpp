@@ -5,6 +5,8 @@
 #include "CornerSections.hpp"
 #include "CornerSlice.hpp"
 #include "GuidePatchReslice.hpp"
+#include "GuidePatchSections.hpp"
+#include "CornerChart.hpp"
 #include "support/TempDir.hpp"
 
 #include <vc_reader/array.hpp>
@@ -772,6 +774,12 @@ TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject
         return section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt, std::nullopt);
     };
     CHECK(replay() == expected);
+    auto extended = section::resliceGuidePatches(paths, scan.ct, cfg.volumeUuid, cfg.sectionAt,
+                                                 std::nullopt, true);
+    REQUIRE(extended.at("transects").at("rows").size() == 2);
+    CHECK(extended.at("transects").at("cols")[0].at("offsets").size() == paths.size());
+    extended.erase("transects");
+    CHECK(extended == expected);
     const auto file = scan.tmp.path / "request.json";
     const auto request = [&](const Json& doc) {
         std::ofstream(file) << doc.dump();
@@ -806,4 +814,59 @@ TEST_CASE("Saved guide fits recreate a requested CT packet without M7 and reject
     CHECK(replay().at("methods").size() == 1);
     scan.ct.spacingUm->at(2) = 5.;
     CHECK_THROWS_AS((void)replay(), std::invalid_argument);
+}
+
+TEST_CASE("Guide transects use shared chart rays and gap off-ray or out-of-range vertices")
+{
+    Scan scan(81, 81);
+    chart_detail::Chart chart{};
+    chart.rows = chart.cols = 81;
+    for (int r = 0; r < 81; ++r) {
+        for (int c = 0; c < 81; ++c) {
+            chart.xyz.insert(chart.xyz.end(), {8.f + 2 * c, 6.f + 2 * r, 48.f});
+            chart.normals.insert(chart.normals.end(), {0.f, 0.f, 2.f});
+        }
+    }
+    auto moved = chart.xyz;
+    const auto at = [](int r, int c) { return 3 * (r * 81 + c); };
+    moved[at(70, 32)] += .25f;
+    moved[at(70, 32) + 2] += 7.5f;
+    moved[at(70, 33)] += .251f;
+    moved[at(70, 34) + 2] -= 44.f;
+    moved[at(70, 35) + 2] += 44.25f;
+    const std::array views{section::GuideView{"A", chart.xyz}, section::GuideView{"B", moved}};
+    const std::array<std::array<int, 2>, 3> sites{{{70, 32}, {9, 32}, {70, 11}}};
+    const auto render = [&] {
+        return section::reviewSelectedGuidePatch(*scan.ct.array, 81, 81, views, sites, &chart);
+    };
+    auto packet = render();
+    const auto& t = packet.at("transects");
+    REQUIRE(t.at("rows").size() == 2);
+    REQUIRE(t.at("cols").size() == 2);
+    CHECK(t.at("format") == "vc-guide-transects-v1");
+    CHECK(t.at("radius") == 44);
+    CHECK(t.at("max_slip") == .25);
+    const auto& r = t.at("rows")[0];
+    const auto& c = t.at("cols")[0];
+    CHECK(r.at("index") == 70);
+    CHECK(t.at("rows")[1].at("index") == 9);
+    CHECK(c.at("index") == 32);
+    CHECK(t.at("cols")[1].at("index") == 11);
+    CHECK(r.at("image").get<std::string>().starts_with("iVBOR"));
+    CHECK(c.at("image").get<std::string>().starts_with("iVBOR"));
+    CHECK(r.at("offsets")[0][32] == 0.);
+    CHECK(r.at("offsets")[1][32] == 7.5);
+    CHECK(c.at("offsets")[1][70] == 7.5);
+    CHECK(r.at("offsets")[1][33].is_null());
+    CHECK(r.at("offsets")[1][34] == -44.);
+    CHECK(r.at("offsets")[1][35].is_null());
+    packet.erase("transects");
+    CHECK(packet == section::reviewSelectedGuidePatch(*scan.ct.array, 81, 81, views, sites));
+    chart.normals[at(70, 32) + 2] = 0;
+    CHECK_THROWS_AS((void)render(), std::invalid_argument);
+    chart.normals[at(70, 32) + 2] = 1;
+    chart.xyz[at(70, 32) + 2] = 43;
+    CHECK_THROWS_AS((void)render(), std::out_of_range);
+    chart.normals.pop_back();
+    CHECK_THROWS_AS((void)render(), std::invalid_argument);
 }

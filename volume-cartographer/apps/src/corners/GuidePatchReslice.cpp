@@ -100,7 +100,8 @@ std::vector<Point> readGuides(const Json& fit, Knot shape)
 } // namespace
 
 nlohmann::json resliceGuidePatches(std::span<const std::string> paths, const CornerVolume& ct,
-    const std::string& volumeUuid, std::span<const Knot> sites, const std::optional<fs::path>& request)
+    const std::string& volumeUuid, std::span<const Knot> sites, const std::optional<fs::path>& request,
+    bool transects)
 {
     if (!ct.array || volumeUuid.empty() || paths.empty() || paths.size() > 4)
         throw std::invalid_argument("expected a CT volume and one to four saved guide patches");
@@ -161,7 +162,8 @@ nlohmann::json resliceGuidePatches(std::span<const std::string> paths, const Cor
         stored.push_back(std::move(mesh.xyz));
         views.push_back({info.name, stored.back()});
     }
-    auto packet = reviewGuidePatch(*ct.array, chart.rows, chart.cols, views, selected, {}, {}, -1);
+    auto packet = reviewSelectedGuidePatch(*ct.array, chart.rows, chart.cols, views, selected,
+                                            transects ? &chart : nullptr);
     packet["surface_uuid"] = primary;
     packet["id"] = "Guide patch " + primary;
     return packet;

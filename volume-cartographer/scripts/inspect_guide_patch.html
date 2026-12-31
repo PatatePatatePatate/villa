@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Q1zP/eNUboFJQpo4RerVQeJB9lNbMjV9RSA5KPTjQqI='; style-src 'sha256-Bsuu/ijtsytPqmpSjKqJ7QYY7SxB4mxeTiNrSyZG/UM='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9YfAA/TJCpGGDEDoKg5FokNWmfaNb4BxiGEV5gvEw/M='; style-src 'sha256-DLQ1IaJaVA33AwbIQhXjaDmn9rRW2gWHdV/LKwFEIrU='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Guide patch inspector · Local CT</title>
 <style>
 :root {
@@ -247,6 +247,52 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
   #requests li button:first-child {font-size:11px;padding-inline:5px}
   #requests li button+button {min-width:44px}
 }
+#transects {margin-top:14px;padding:14px;background:var(--paper);border:1px solid var(--edge);border-radius:12px}
+.band-tools,.band-head,.band-readout,.band-head label,#band-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.band-tools .heading {margin-right:auto}
+#transects .check {font-weight:550;min-width:0;max-width:100%}
+#transects .check span {overflow-wrap:anywhere;min-width:0}
+#transects .check input {accent-color:var(--ink,var(--key));flex:none}
+#transects i {width:17px;border-top:solid 2px var(--ink);flex:none}
+#transects .b i {border-top-style:dashed}
+#bands {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+#bands article {min-width:0;border:1px solid var(--edge);background:#121b1c;padding:11px 12px;border-radius:9px}
+.band-head {font-size:13px;font-weight:600;gap:6px 11px}
+.band-head label {gap:6px}
+.band-head select {font:600 13px var(--mono);padding-inline:7px;min-width:62px}
+.band-range {color:var(--muted);font-size:12px}
+.band-position {font-size:12px;margin-left:auto;color:var(--key)}
+.band-position.off,#band-gaps {color:#ffd291}
+.band-plot {display:grid;grid-template-columns:30px minmax(0,1fr);margin:10px 0 9px}
+.band-depth {font:12px var(--mono);padding-right:7px;text-align:right;position:relative}
+.band-depth span {position:absolute;top:0;right:6px;color:#bfcdce}
+.band-depth span:nth-child(2) {top:89px;transform:translateY(-50%)}
+.band-depth span:last-child {top:178px;transform:translateY(-100%)}
+.band-pan {overflow:auto;scrollbar-color:#506865 #182124;overscroll-behavior-inline:contain}
+.band-pan canvas {display:block;width:var(--strip);min-width:100%;height:178px;cursor:crosshair;outline-offset:-2px}
+.band-readout {font:12px/1.45 var(--mono);gap:4px 12px;color:#deeaeb}
+.band-readout .difference {color:#ffe49f;font-weight:600}
+.trace-depth {font-size:13px;display:flex;align-items:center;gap:6px}
+#band-focus {margin-top:5px;color:#cbd9ff}
+.band-readout .a,.band-readout .b {font-weight:600;color:var(--ink)}
+#band-probe {color:#d8e5e6;font-size:13px;overflow-wrap:anywhere}
+#band-actions {gap:8px;margin-left:auto}
+#band-review {color:var(--key)}
+#band-add {border-color:#68527d;background:#352942;color:#f0dfff}
+#band-add:disabled {background:transparent;color:var(--muted);border-color:#475050;opacity:1}
+#band-add:enabled:hover {background:#503b66}
+#band-help,#band-gaps {margin-top:6px;font-size:12px}
+@media(max-width:980px){
+  #bands {grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:650px){
+  #transects,#bands article {padding:9px}
+  .band-tools,.band-head {gap:5px 10px}
+  .band-tools .heading {flex-basis:100%}
+  #band-actions {margin-left:0}
+  .band-readout span:first-child {flex-basis:100%}
+  .band-position {margin-left:0}
+}
 </style>
 </head>
 <body class="single">
@@ -406,6 +452,47 @@ dialog p {font-size:14px;line-height:1.5;color:#c0d0d1;margin-top:8px}
       <div id="gallery" role="group" aria-label="Select a saved XY section"></div>
     </section>
   </div>
+  <section id="transects" aria-labelledby="transect-title" hidden>
+    <div class="band-tools">
+      <div class="heading"><span class="step">04</span><h2 id="transect-title">Guide transects</h2></div>
+      <label class="check a"><input id="trace-a" type="checkbox" checked><i></i><span id="trace-name-a"></span></label>
+      <label class="check b compare"><input id="trace-b" type="checkbox" checked><i></i><span id="trace-name-b"></span></label>
+      <label class="trace-depth">Depth
+        <select id="trace-depth" aria-label="Transect depth range in voxels">
+          <option value="44">Full ±44</option><option value="10">Focus ±10</option><option value="5">Focus ±5</option>
+        </select>
+      </label>
+      <label class="check"><input id="trace-wide" type="checkbox">Expand width</label>
+    </div>
+    <p class="small">All fits share the same natural guide chart. CT runs from −44 to +44 voxels along its normals. Lines show projected vertex depths. Native XY above shows mesh intersections.</p>
+    <div id="bands"></div>
+    <div class="band-tools">
+      <span id="band-probe"></span>
+      <div id="band-actions" hidden>
+        <button id="band-add" aria-describedby="band-probe">Queue XY</button>
+        <button id="band-review">Review requests</button>
+      </div>
+    </div>
+    <p id="band-help" class="small">Click a knot or step left and right. Hover or use up and down to read CT. <span class="compare">Use Focus ±5 to separate close traces. B−A compares projected depths before rounding.</span></p>
+    <p id="band-focus" class="small" hidden></p>
+    <p id="band-gaps" role="status" hidden></p>
+  </section>
+  <template id="band-template">
+    <article>
+      <div class="band-head">
+        <label><span></span><select></select></label>
+        <span class="band-range"></span>
+        <span class="band-position"></span>
+      </div>
+      <div class="band-plot">
+        <div class="band-depth" aria-hidden="true"><span>−44</span><span>0</span><span>+44</span></div>
+        <div class="band-pan">
+          <canvas role="group" tabindex="0" aria-describedby="band-help"></canvas>
+        </div>
+      </div>
+      <div class="band-readout"><span></span><span class="a"></span><span class="b compare"></span><span class="difference compare"></span></div>
+    </article>
+  </template>
   <footer>
     <span>Check fiber continuity and the surrounding papyrus in nearby sections. Similar textures alone can mislead.</span>
     <span>Display levels 0–255 · translated XYZ · voxels</span>
@@ -516,10 +603,17 @@ async function parsePacket(text,ticket){
   need(Array.isArray(raw.sections)&&raw.sections.length>=1&&raw.sections.length<=12,
     'Expected one to twelve native XY sections.');
   const methods=[], sections=[];
-  const total=raw.methods.length+raw.sections.length;
+  const source=raw.transects;
+  if(source!==undefined){
+    need(source?.format==='vc-guide-transects-v1'&&source.radius===44&&source.max_slip===.25&&
+      ['rows','cols'].every(k=>Array.isArray(source[k])&&source[k].length<=raw.sections.length),
+      'Invalid guide transect format, bounds or counts.');
+  }
+  const total=raw.methods.length+raw.sections.length+(source?source.rows.length+source.cols.length:0);
+  let progress=0;
   async function decodeImage(item,key,w,h){
     if(ticket!==epoch)throw new Error('Superseded');
-    $('status').textContent='Reading local CT · '+(1+methods.length+sections.length)+' / '+total;
+    $('status').textContent='Reading local CT · '+(++progress)+' / '+total;
     const img=await picture(item[key],w,h);
     item[key]=null;
     return img;
@@ -543,11 +637,26 @@ async function parsePacket(text,ticket){
       contours:s.contours.map(t=>contours(t,maxFace)),img:await decodeImage(s,'xy',XY,XY)});
     s.contours=null;
   }
+  async function readBands(axis,width){
+    const records=source[axis+'s'],expected=[...new Set(sections.map(s=>s[axis]))];
+    need(records.length===expected.length,'Missing or duplicate guide transect.');
+    const result=[];
+    for(const [i,t] of records.entries()){
+      need(t?.index===expected[i]&&vector(t.offsets,methods.length,a=>vector(a,width,
+        v=>v===null||(Number.isFinite(v)&&Math.abs(v)<=44))),
+        'Expected guide transects in saved order with a depth or null at each knot.');
+      const img=await decodeImage(t,'image',width,89);
+      need(img.channels===1,'Guide transect CT must be an 8-bit grayscale PNG.');
+      result.push({index:t.index,offsets:t.offsets,img});
+    }
+    return result;
+  }
+  const transects=source?{row:await readBands('row',cols),col:await readBands('col',rows)}:null;
   const surfaceUUID=surfaceID(raw.surface_uuid)?raw.surface_uuid:null;
-  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic,surfaceUUID};
+  return {rows,cols,methods,sections,id:raw.id,window:raw.window,center:raw.center,synthetic:raw.synthetic,surfaceUUID,transects};
 }
 function release(){
-  data=null;resetRequests();
+  data=null;resetRequests();resetBands();
   if(frame)cancelAnimationFrame(frame);
   frame=0;drag=null;hit=null;located=null;point={row:0,col:0};xy={x:160,y:160};
   faceView=null;xyView=view(XY);pair=[];
@@ -829,6 +938,7 @@ function paint(){
   draw(faces[0],faceView,pair[0]);
   if(!wipe&&pair.length>1)draw(faces[1],faceView,pair[1]);
   draw(native,xyView,'xy');
+  for(const band of bands)drawBand(band);
   $('downsampled').hidden=native.width*xyView.zoom>=XY;
   $('return').disabled=point.row===saved().row&&point.col===saved().col&&
     xy.x===160&&xy.y===160&&located===null&&faceView.zoom===1&&xyView.zoom===1;
@@ -921,7 +1031,7 @@ function describe(){
   $('site-name').textContent=(s.label?s.label+' · ':'')+rc(s)+' · Z '+s.z;
   $('position').textContent=digits(section+1)+' / '+digits(sz);
   $('earlier').disabled=section===0;$('later').disabled=section===sz-1;
-  describeLocations();describeRequest();
+  describeLocations();describeRequest();syncBands();
   for(const [i,button] of [...$('gallery').children].entries()){
     if(i===section)button.setAttribute('aria-current','true');
     else button.removeAttribute('aria-current');
@@ -1056,6 +1166,7 @@ function requestDraft(){
 }
 function describeRequest(){
   if(!data?.surfaceUUID)return;
+  bandRequest();
   const {p,reason}=requestDraft(),s=saved(),state=$('request-state');
   const current=same(p,point);
   $('request-feedback').textContent='';
@@ -1139,6 +1250,232 @@ $('request-add').onclick=addRequest;
 $('request-save').onclick=saveRequests;
 $('request-marks').onchange=schedule;
 
+// Each strip is a saved CT sample in the common chart frame. A nearby
+// saved XY section need not have either of the probe's row/column indices.
+const bands=[];
+const depthSpan=()=>+$('trace-depth').value;
+const traceIDs=['trace-a','trace-b'];
+const fixedLabel=axis=>axis==='row'?'Row':'Column';
+function resetBands(){
+  for(const band of bands){
+    resize.unobserve(band.canvas);
+    if(band.frame)cancelAnimationFrame(band.frame);
+    band.canvas.width=band.canvas.height=1;
+  }
+  bands.length=0;
+  $('transects').hidden=$('band-actions').hidden=true;
+  for(const id of ['bands','trace-name-a','trace-name-b','band-probe','band-gaps','band-review','band-add'])
+    $(id).replaceChildren();
+}
+function moveAlong(b,index){
+  if(!b.canvas.isConnected||!data?.transects)return;
+  $('probe').checked=true;
+  moveProbe(b.axis==='row'?b.line.index:index,b.axis==='col'?b.line.index:index,true);
+}
+function makeBand(axis){
+  const grid=$('band-template').content.cloneNode(true),find=s=>grid.querySelector(s);
+  const c=find('canvas'),picker=find('select'),lineList=data.transects[axis];
+  const other=axis==='row'?'col':'row',width=lineList[0].img.w;
+  const b={axis,other,canvas:c,picker,width,lines:lineList,position:find('.band-position'),
+    values:find('.band-readout').children,hover:null,depth:0,frame:0,follow:true};
+  find('label span').textContent=fixedLabel(axis);
+  find('.band-range').textContent=fixedLabel(other)+'s 0 → '+(width-1);
+  c.id='transect-'+axis;
+  const readout=find('.band-readout');
+  readout.id=c.id+'-values';
+  c.setAttribute('aria-describedby',readout.id+' band-help');
+  c.onfocus=()=>readout.setAttribute('aria-live','polite');
+  c.onblur=()=>readout.removeAttribute('aria-live');
+  picker.id='select-'+axis;
+  picker.setAttribute('aria-label','Saved '+fixedLabel(axis).toLowerCase()+' transect');
+  for(const line of lineList)picker.add(new Option(line.index,line.index));
+  picker.onchange=()=>{
+    if(!c.isConnected)return;
+    const i=+picker.value;
+    moveProbe(axis==='row'?i:point.row,axis==='col'?i:point.col,true);
+  };
+  function sample(e){
+    const rect=c.getBoundingClientRect(),span=depthSpan();
+    return {i:clamp(Math.floor(width*(e.clientX-rect.left)/rect.width),0,width-1),
+      d:clamp(Math.floor((2*span+1)*(e.clientY-rect.top)/rect.height)-span,-span,span)};
+  }
+  function hover(v){
+    b.hover=v;
+    if(!b.frame)b.frame=requestAnimationFrame(()=>{b.frame=0;if(c.isConnected)drawBand(b)});
+  }
+  c.onpointermove=e=>{if(e.pointerType!=='touch')hover(sample(e))};
+  c.onpointerleave=c.onpointercancel=()=>hover(null);
+  c.onclick=e=>{
+    const {i,d}=sample(e);
+    b.depth=d;moveAlong(b,i);
+  };
+  c.onkeydown=e=>{
+    if(e.altKey||e.ctrlKey||e.metaKey||!c.isConnected)return;
+    const step=e.shiftKey?10:1,at=Math.round(point[other]);
+    const next={ArrowLeft:at-step,ArrowRight:at+step,Home:0,End:width-1,Enter:at}[e.key];
+    if(next!==undefined)moveAlong(b,next);
+    else if(e.key==='ArrowUp'||e.key==='ArrowDown'||e.key==='0'){
+      b.depth=e.key==='0'?0:clamp(b.depth+(e.key==='ArrowUp'?-step:step),-depthSpan(),depthSpan());
+      hover(null);
+    }else return;
+    e.preventDefault();
+  };
+  $('bands').append(grid);
+  resize.observe(c);
+  return b;
+}
+function bandWidths(){
+  for(const b of bands){
+    b.canvas.style.setProperty('--strip',b.width*($('trace-wide').checked?4:1)+'px');
+    b.follow=true;
+  }
+  schedule();
+}
+function setupBands(){
+  if(!data.transects)return;
+  $('transects').hidden=false;
+  $('trace-wide').checked=false;
+  $('trace-depth').value='44';$('band-focus').hidden=true;
+  for(const id of traceIDs)$(id).checked=true;
+  bands.push(makeBand('row'),makeBand('col'));
+  bandWidths();
+}
+function bandRequest(){
+  if(!data?.transects||!data.surfaceUUID)return;
+  const {p,reason}=requestDraft(),add=$('band-add');
+  const i=pending.findIndex(site=>same(site,point));
+  $('band-actions').hidden=false;
+  $('band-review').textContent='Review requests · '+pending.length;
+  add.disabled=!!reason||!same(p,point);
+  add.textContent=i>=0?'Queued · '+digits(i+1):pending.length===12?'Queue full':
+    add.disabled?'Pick an interior knot':'Queue XY · '+rc(point);
+}
+function syncBands(){
+  if(!data.transects)return;
+  const warnings=[],span=depthSpan();
+  let cropped=0;
+  for(const [i,k] of pair.entries())
+    $(i?'trace-name-b':'trace-name-a').textContent=(pair.length===1?'':i?'B · ':'A · ')+data.methods[k].name;
+  for(const b of bands){
+    const axis=b.axis,at=point[axis],distance=line=>Math.abs(line.index-at);
+    const line=b.lines.reduce((a,t)=>distance(t)<distance(a)?t:a);
+    if(line!==b.line){
+      const old=cache.get(axis);
+      if(old)old.width=old.height=1;
+      cache.delete(axis);
+      b.line=line;
+      b.picker.value=line.index;
+    }
+    b.hover=null;b.follow=true;
+    const exact=at===line.index&&!hit;
+    b.position.textContent=exact?'Through probe':hit?'Approximate probe':'Nearest · probe '+axis+' '+at;
+    b.position.classList.toggle('off',!exact);
+    b.canvas.setAttribute('aria-label',fixedLabel(axis)+' '+line.index+' transect · '+b.position.textContent);
+    for(const [i,k] of pair.entries()){
+      const n=line.offsets[k].filter(v=>v===null).length;
+      if(span<44)cropped+=line.offsets[k].filter(v=>v!==null&&Math.abs(v)>span).length;
+      if(n)warnings.push(fixedLabel(axis)+' '+line.index+(pair.length===1?'':i?' B':' A')+' · '+n);
+    }
+  }
+  $('band-probe').textContent='Probe '+rc(point)+'  ·  Saved XY '+digits(section+1)+' at '+rc(saved());
+  $('band-focus').hidden=span===44;
+  $('band-focus').textContent='Depth window ±'+span+' voxels around the chart. '+cropped+
+    ' projected samples outside this range. Choose Full ±44 to see all available depths.';
+  $('band-gaps').hidden=!warnings.length;
+  $('band-gaps').textContent=warnings.length?
+    'Missing projections where tangential drift exceeds 0.25 voxel or depth falls outside ±44 voxels. '+warnings.join('   /   '):'';
+}
+// Paths stop at every absent projection. Retain even isolated valid samples.
+function drawTrace(ctx,values,x,y,side){
+  ctx.beginPath();
+  const dots=[];
+  for(const [i,d] of values.entries()){
+    if(d===null)continue;
+    if(i>0&&values[i-1]!==null)ctx.lineTo(x(i),y(d));
+    else{
+      ctx.moveTo(x(i),y(d));
+      if(i+1===values.length||values[i+1]===null)dots.push([x(i),y(d)]);
+    }
+  }
+  ctx.setLineDash(side?[6,4]:[]);
+  ctx.strokeStyle='#081215ba';ctx.lineWidth=3.5;ctx.stroke();
+  ctx.strokeStyle=ctx.fillStyle=colors[side];ctx.lineWidth=1.8;ctx.stroke();
+  ctx.setLineDash([]);
+  for(const [u,v] of dots)ctx.fillRect(u-1.5,v-1.5,3,3);
+}
+function drawBand(b){
+  const c=b.canvas,rect=c.getBoundingClientRect(),w=rect.width,h=rect.height;
+  if(!w||!h||!b.line)return;
+  const {img,offsets,index}=b.line,ratio=Math.min(2,window.devicePixelRatio||1);
+  const span=depthSpan(),height=2*span+1;
+  const x=i=>(i+.5)*w/b.width,y=d=>(d+span+.5)*h/height;
+  const i=Math.round(point[b.other]),u=x(i),pan=c.parentElement;
+  if(b.follow){
+    if(u<pan.scrollLeft||u>=pan.scrollLeft+pan.clientWidth)pan.scrollLeft=u-pan.clientWidth/2;
+    b.follow=false;
+  }
+  if(c.width!==Math.round(w*ratio))c.width=Math.round(w*ratio);
+  if(c.height!==Math.round(h*ratio))c.height=Math.round(h*ratio);
+  const ctx=c.getContext('2d',{alpha:false});
+  ctx.setTransform(c.width/w,0,0,c.height/h,0,0);
+  ctx.imageSmoothingEnabled=false;
+  if(!cache.has(b.axis))cache.set(b.axis,raster(img));
+  ctx.drawImage(cache.get(b.axis),0,44-span,b.width,height,0,0,w,h);
+  if($('probe').checked){
+    ctx.beginPath();ctx.moveTo(u,0);ctx.lineTo(u,h);
+    ctx.setLineDash(point[b.axis]===index&&!hit?[]:[4,4]);
+    ctx.strokeStyle='#071315bb';ctx.lineWidth=3;ctx.stroke();
+    ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.stroke();ctx.setLineDash([]);
+  }
+  for(const [side,k] of pair.entries())
+    if($(traceIDs[side]).checked)drawTrace(ctx,offsets[k],x,y,side);
+  if(showPending()){
+    ctx.fillStyle='#d6b7ff';
+    for(const p of pending)if(p[b.axis]===index)ctx.fillRect(x(p[b.other])-2,h-7,4,7);
+  }
+  const knot=b.hover?.i??i,d=b.hover?.d??b.depth;
+  if(b.hover||$('probe').checked){
+    ctx.beginPath();ctx.arc(x(knot),y(d),4,0,Math.PI*2);
+    ctx.lineWidth=3;ctx.strokeStyle='#101921';ctx.stroke();
+    ctx.lineWidth=1.5;ctx.strokeStyle=b.hover?colors[2]:'#fff';ctx.stroke();
+  }
+  const coord={[b.axis]:index,[b.other]:knot};
+  b.values[0].textContent=(b.hover?'Hover · ':'')+rc(coord)+' · CT '+level(img,knot,d+44)+' at depth '+(d>0?'+':'')+d;
+  const signed=v=>(v>0?'+':'')+v.toFixed(2);
+  if(pair.length===2){
+    const [a,d]=pair.map(k=>offsets[k][knot]);
+    b.values[3].textContent='B−A '+(a===null||d===null?'—':signed(d-a)+' vx');
+  }
+  for(const [side,k] of pair.entries()){
+    const depth=offsets[k][knot];
+    const label=pair.length===1?'Fit ':side?'B ':'A ';
+    b.values[side+1].textContent=label+(depth===null?'gap':signed(depth));
+  }
+}
+for(const id of traceIDs)$(id).onchange=schedule;
+$('trace-wide').onchange=bandWidths;
+$('trace-depth').onchange=()=>{
+  if(!bands.length)return;
+  const span=depthSpan();
+  for(const b of bands)b.depth=clamp(b.depth,-span,span);
+  for(const labels of $('bands').querySelectorAll('.band-depth')){
+    labels.firstElementChild.textContent='−'+span;
+    labels.lastElementChild.textContent='+'+span;
+  }
+  syncBands();schedule();
+};
+window.addEventListener('resize',()=>{if(bands.length)bandWidths()});
+$('band-add').onclick=()=>{
+  if(!data?.transects||!data.surfaceUUID||$('band-add').disabled||!same(requestDraft().p,point))return;
+  $('requests').open=true;addRequest();
+};
+$('band-review').onclick=()=>{
+  if(!data?.transects||!data.surfaceUUID)return;
+  $('requests').open=true;
+  $('requests').querySelector('summary').focus();
+  $('requests').scrollIntoView({block:'nearest'});
+};
+
 function openCase(){
   const {rows,cols,methods}=data,single=methods.length===1;
   pair=single?[0]:[0,1];section=0;
@@ -1158,7 +1495,7 @@ function openCase(){
   }
   for(const id of ['line-a','line-b','probe','sites'])$(id).checked=true;
   $('contrast').value='1';$('divider').value=50;
-  setupRequests();
+  setupRequests();setupBands();
   $('workspace').hidden=false;
   gallery();displayMode(!single&&innerWidth<545);selectSection(0);
 }

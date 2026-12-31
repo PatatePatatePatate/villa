@@ -9,6 +9,10 @@ namespace vcr::zarr {
 struct OpenedArray;
 }
 
+namespace vc::snap::chart_detail {
+struct Chart;
+}
+
 namespace vc::snap::section {
 
 // An empty list selects the default landmarks while reviewing a fit.
@@ -24,6 +28,12 @@ struct GuideView {
     int rows, int cols, std::span<const GuideView> views,
     std::span<const std::array<int, 2>> selected, std::span<const float> offsets,
     const std::array<int, 2>& weak, int disagreement);
+
+// Ordered interior sites, with optional curved CT profiles on the
+// unmodified guide chart. The projected traces follow the view order.
+[[nodiscard]] nlohmann::json reviewSelectedGuidePatch(const vcr::zarr::OpenedArray& ct,
+    int rows, int cols, std::span<const GuideView> views,
+    std::span<const std::array<int, 2>> selected, const chart_detail::Chart* chart = nullptr);
 
 // Native level-zero XYZ, row-major. Selected pairs are interior chart (row, column).
 [[nodiscard]] nlohmann::json renderGuidePatch(const vcr::zarr::OpenedArray& ct,

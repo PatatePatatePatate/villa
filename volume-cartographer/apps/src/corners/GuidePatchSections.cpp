@@ -1,4 +1,5 @@
 #include "GuidePatchSections.hpp"
+#include "CornerChart.hpp"
 #include "CornerSampling.hpp"
 #include "CornerSlice.hpp"
 
@@ -82,6 +83,16 @@ public:
     }
 };
 
+std::vector<float> samplePoints(const Volume& ct, const vcr::grid::Request& request,
+                                std::span<const float> points, int w, int h)
+{
+    Coverage coverage(ct);
+    for (int i = 0; i < w * h; ++i) coverage.include(points.data() + 3 * i);
+    coverage.require();
+    const vcr::grid::Points grid{points.data(), nullptr, w, h};
+    return checkedSamples(vcr::grid::sample(grid, request), ct, "CT", w * h, 1);
+}
+
 std::vector<float> flatten(const Volume& ct, int rows, int cols, std::span<const float> xyz,
                            const vcr::grid::Request& request)
 {
@@ -97,11 +108,7 @@ std::vector<float> flatten(const Volume& ct, int rows, int cols, std::span<const
             const vcr::grid::Raster raster{.5 * x, .5 * y, .5, .5, w, h};
             std::vector<float> points(3 * w * h);
             surface.resample(raster, points.data(), nullptr);
-            Coverage coverage(ct);
-            for (int i = 0; i < w * h; ++i) coverage.include(points.data() + 3 * i);
-            coverage.require();
-            const vcr::grid::Points grid{points.data(), nullptr, w, h};
-            const auto samples = checkedSamples(vcr::grid::sample(grid, request), ct, "CT", w * h, 1);
+            const auto samples = samplePoints(ct, request, points, w, h);
             for (int j = 0; j < h; ++j)
                 std::copy_n(samples.data() + j * w, w, face.data() + (y + j) * width + x);
         }
@@ -134,8 +141,80 @@ std::string contour(std::span<const float> xyz, int rows, int cols,
     return base64(bytes);
 }
 
+// A curved transect samples the original guide normals, keeping the image
+// fixed even when different saved surfaces are compared. A trace represents
+// projected vertices. Off-ray vertices must leave a gap in that trace.
+constexpr double maxSlip = .25;
+
+nlohmann::json transect(const Volume& ct, const chart_detail::Chart& chart,
+                         std::span<const GuideView> views, int index, bool row,
+                         const vcr::grid::Request& request, Window window)
+{
+    using chart_detail::radius;
+    using chart_detail::layers;
+    const int width = row ? chart.cols : chart.rows;
+    std::vector<float> samples(width * layers);
+    std::vector<nlohmann::json> offsets(views.size(), nlohmann::json::array());
+    constexpr int tile = 128;
+    for (int x = 0; x < width; x += tile) {
+        const int w = std::min(tile, width - x);
+        std::vector<float> points(3 * w * layers);
+        for (int k = 0; k < w; ++k) {
+            const int v = row ? index * chart.cols + x + k : (x + k) * chart.cols + index;
+            const auto* origin = chart.xyz.data() + 3 * v;
+            const auto* n = chart.normals.data() + 3 * v;
+            const double length = std::hypot(double(n[0]), double(n[1]), double(n[2]));
+            if (!(length > 0) || !std::isfinite(length))
+                throw std::invalid_argument("invalid guide normal in CT transect");
+            const std::array<double, 3> unit{n[0] / length, n[1] / length, n[2] / length};
+            for (int t = -radius; t <= radius; ++t) {
+                auto* p = points.data() + 3 * ((t + radius) * w + k);
+                for (int d = 0; d < 3; ++d)
+                    p[d] = static_cast<float>(origin[d] + t * unit[d]);
+            }
+            for (std::size_t i = 0; i < views.size(); ++i) {
+                std::array<double, 3> delta;
+                double depth = 0, slip2 = 0;
+                for (int d = 0; d < 3; ++d) {
+                    delta[d] = double(views[i].xyz[3 * v + d]) - origin[d];
+                    depth += delta[d] * unit[d];
+                }
+                for (int d = 0; d < 3; ++d) {
+                    const double residual = delta[d] - depth * unit[d];
+                    slip2 += residual * residual;
+                }
+                if (std::abs(depth) <= radius && slip2 <= maxSlip * maxSlip)
+                    offsets[i].push_back(depth);
+                else
+                    offsets[i].push_back(nullptr);
+            }
+        }
+        const auto values = samplePoints(ct, request, points, w, layers);
+        for (int j = 0; j < layers; ++j)
+            std::copy_n(values.data() + j * w, w, samples.data() + j * width + x);
+    }
+    return {{"index", index}, {"image", png(displayBytes(samples, window), width, layers)},
+            {"offsets", std::move(offsets)}};
+}
+
+nlohmann::json transects(const Volume& ct, const chart_detail::Chart& chart,
+                          std::span<const GuideView> views, std::span<const Knot> sites,
+                          const vcr::grid::Request& request, Window window)
+{
+    nlohmann::json result{{"format", "vc-guide-transects-v1"}, {"radius", chart_detail::radius},
+                          {"max_slip", maxSlip}};
+    std::set<int> rows, cols;
+    for (const auto& [r, c] : sites) {
+        if (rows.insert(r).second)
+            result["rows"].push_back(transect(ct, chart, views, r, true, request, window));
+        if (cols.insert(c).second)
+            result["cols"].push_back(transect(ct, chart, views, c, false, request, window));
+    }
+    return result;
+}
+
 nlohmann::json renderViews(const Volume& ct, int rows, int cols, std::span<const GuideView> views,
-                           std::span<const Knot> selected)
+                           std::span<const Knot> selected, const chart_detail::Chart* chart = nullptr)
 {
     checkVolume(ct, true);
     for (const auto dim : ct.meta.shape)
@@ -154,6 +233,10 @@ nlohmann::json renderViews(const Volume& ct, int rows, int cols, std::span<const
     }
 
     validateGuideSites(rows, cols, selected);
+    if (chart && (chart->rows != rows || chart->cols != cols ||
+                  chart->xyz.size() != views.front().xyz.size() ||
+                  chart->normals.size() != chart->xyz.size()))
+        throw std::invalid_argument("guide transect grid does not match the saved surfaces");
     std::vector<XYZ> origins;
     XYZ shift{1 << 24, 1 << 24, 1 << 24};
     auto vertex = [&](const GuideView& view, Knot q) {
@@ -191,6 +274,8 @@ nlohmann::json renderViews(const Volume& ct, int rows, int cols, std::span<const
             {"face", png(displayBytes(faces[i], window), 2 * cols - 1, 2 * rows - 1)}});
     }
 
+    if (chart)
+        result["transects"] = transects(ct, *chart, views, selected, request, window);
     request.order = 0;
     for (std::size_t i = 0; i < origins.size(); ++i) {
         const auto [x, y, z] = origins[i];
@@ -245,15 +330,21 @@ void validateGuideSites(int rows, int cols, std::span<const Knot> sites)
             throw std::invalid_argument("sections require distinct interior vertices");
 }
 
+nlohmann::json reviewSelectedGuidePatch(const Volume& ct, int rows, int cols,
+                                          std::span<const GuideView> views,
+                                          std::span<const Knot> selected,
+                                          const chart_detail::Chart* chart)
+{
+    auto packet = renderViews(ct, rows, cols, views, selected, chart);
+    for (auto& site : packet["sections"]) site["label"] = "Selected";
+    return packet;
+}
+
 nlohmann::json reviewGuidePatch(const Volume& ct, int rows, int cols, std::span<const GuideView> views,
                                 std::span<const Knot> selected, std::span<const float> offsets,
                                 const Knot& weak, int disagreement)
 {
-    if (!selected.empty()) {
-        auto packet = renderViews(ct, rows, cols, views, selected);
-        for (auto& site : packet["sections"]) site["label"] = "Selected";
-        return packet;
-    }
+    if (!selected.empty()) return reviewSelectedGuidePatch(ct, rows, cols, views, selected);
     if (rows < 3 || cols < 3 || rows > 641 || cols > 641 ||
         offsets.size() != std::size_t(rows) * cols)
         throw std::invalid_argument("invalid guide patch offsets");

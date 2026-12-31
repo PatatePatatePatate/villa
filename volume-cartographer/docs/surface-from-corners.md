@@ -443,6 +443,42 @@ fits also record the source array shape and any available voxel spacing in
 `guide_source`. Verify registration yourself when metadata is missing.
 Use unmodified, local guide exports and keep the request and images private.
 
+### Inspect a row and column through the sheet
+
+Use `--transects` with `--reslice` to follow the CT signal between the
+individual XY slices. This works with either a saved request or explicit
+sites. For example, inspect two locations along the same row of an
+Anchor comparison saved with `--keep-fits`.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --reslice anchor-review/proposal.tifxyz anchor-review/blend.tifxyz \
+            anchor-review/joint.tifxyz anchor-review/guarded.tifxyz \
+  --volume-uuid 20250728152254 --ct /path/to/registered-ct.zarr \
+  --section-at 46 32 --section-at 46 70 --transects --review along-sheet
+```
+
+Open `along-sheet/ct.json` in the guide patch inspector. In the **row**
+view the horizontal axis follows increasing column indices. In the
+**column** view it follows increasing row indices. Each vertical column
+of pixels samples a different unit normal to the original guide chart,
+from −44 voxels at the top to +44 at the bottom. Depth zero follows the
+initial chart, which can curve in the scan. Adjacent columns can be
+different physical distances apart. Use the native XY view to check
+physical alignment.
+
+Each colored trace shows a saved vertex projected onto its chart normal.
+A gap marks a displacement outside the displayed depths or a sideways
+movement greater than one quarter voxel. A trace can cross another
+trace in this view even when the meshes do not intersect in space.
+Keep the CT visible and check both directions for a jump between sheets.
+
+The command samples each distinct requested row or column once, in
+first-request order. It reads CT through the entire profile using the
+same contrast window as the other views. Missing samples or an incomplete
+profile at a volume boundary stop the command. Omit `--transects` to
+request only the XY slices and surface views.
+
 ## Review the proposal
 
 ### Save the surface and inspect the same fit offline
