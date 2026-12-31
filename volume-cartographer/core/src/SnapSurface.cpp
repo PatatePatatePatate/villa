@@ -1,5 +1,9 @@
 #include "vc/core/util/SnapSurface.hpp"
 
+#ifdef VC_SNAP_COMPACT_CUT
+#include "CompactSurfaceCut.hpp"
+#endif
+
 #include "vc_object_store/geometry/Geometry.hpp"
 
 #include <algorithm>
@@ -224,6 +228,7 @@ inline int32_t scaleCost(double value)
 
 struct SubgridResult {
     std::vector<int32_t> layers;  // (r1-r0) * (c1-c0), -1 for invalid
+    // The caller only tests for kInfCap. A feasible compact solve leaves this at zero.
     int64_t flow = 0;
 };
 
@@ -294,6 +299,40 @@ SubgridResult solveSubgridExact(
     }
     const int32_t smooth_cap = scaleCost(smooth_weight);
 
+    const auto pinAt = [&](std::size_t global, std::size_t local) -> int32_t {
+        if (pinned_global && pinned_global[global] >= 0) {
+            return pinned_global[global];
+        }
+        return pinned_local ? (*pinned_local)[local] : -1;
+    };
+
+#ifdef VC_SNAP_COMPACT_CUT
+    // Keep sparse windows on the adjacency-list implementation. The
+    // compact representation stores one column for every grid position.
+    if (vid.size() <= std::size_t(std::numeric_limits<int32_t>::max()) &&
+        vid.size() <= 8 * std::size_t(num_valid)) {
+        const auto start = std::size_t(r0) * full_width + c0;
+        std::vector<int> parts(sw);
+        for (int c = 0; c < sw; ++c) {
+            parts[c] = columnComponent(c0 + c, component_ranges);
+        }
+        compact::Grid grid{sh, sw, full_width, K, std::min(delta, K), smooth_cap,
+                           unary_costs + start * K, res.layers.data(), scaleCost, {}};
+        const auto localPin = [&](int32_t i) {
+            return pinAt(start + std::size_t(i / sw) * full_width + i % sw, i);
+        };
+        if (grid.prepare(vid, parts, localPin)) {
+            compact::solve(grid);
+        } else if (pinned_local) {
+            // The caller retries with a wider halo and without seam pins.
+            res.flow = kInfCap;
+        } else {
+            throw std::invalid_argument("Pinned layers violate the neighbor step limit");
+        }
+        return res;
+    }
+#endif
+
     CsrDinic dinic(T + 1);
     // Estimate edge count: ~2K unary/mono + ~6K neighbor edges per valid vertex.
     dinic.reserveEdges(static_cast<std::size_t>(num_valid) * static_cast<std::size_t>(K) * 6);
@@ -317,13 +356,7 @@ SubgridResult solveSubgridExact(
             dinic.addDirected(node(id, k), node(id, k - 1), kInfCap);
         }
 
-        int32_t pin = -1;
-        if (pinned_global != nullptr && pinned_global[gidx] >= 0) {
-            pin = pinned_global[gidx];
-        } else if (pinned_local != nullptr && (*pinned_local)[lidx] >= 0) {
-            pin = (*pinned_local)[lidx];
-        }
-
+        const int32_t pin = pinAt(gidx, lidx);
         if (pin >= 0) {
             if (pin > 0) {
                 dinic.addDirected(S, node(id, pin), kInfCap);

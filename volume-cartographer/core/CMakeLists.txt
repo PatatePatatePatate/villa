@@ -49,6 +49,11 @@ add_library(vc_core
         ${CMAKE_CURRENT_BINARY_DIR}/Version.cpp
 )
 
+option(VC_SNAP_COMPACT_CUT "Use compact preflow for exact surface cuts within each grid or tile" OFF)
+if(VC_SNAP_COMPACT_CUT)
+    set_property(SOURCE src/SnapSurface.cpp APPEND PROPERTY COMPILE_DEFINITIONS VC_SNAP_COMPACT_CUT=1)
+endif()
+
 target_link_libraries(vc_core
     PUBLIC vc_object_store::vc_resident_geometry vc_object_store::vc_objects vc_object_store::vc_object_formats vc_reader::catalog vc_reader::reader
         vc_reader::transforms

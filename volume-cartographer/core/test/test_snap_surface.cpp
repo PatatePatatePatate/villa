@@ -237,6 +237,53 @@ TEST_CASE("A single hard edge outweighs the cost of moving the smaller region")
     CHECK_THROWS_AS(solveOptimalSurfaceGrid(1, 2, 2, costs.data(), valid.data(), opts, pins), std::invalid_argument);
 }
 
+TEST_CASE("The global surface cut returns the smallest tied labels on each component")
+{
+    constexpr int H = 2, W = 5, K = 5;
+    std::vector<float> costs(H * W * K, 0.0f);
+    const uint8_t valid[] = {1, 1, 1, 1, 1, 1, 0, 1, 1, 1};
+    const int32_t pins[] = {4, -1, -1, -1, 0, -1, 99, -1, -1, -1};
+    const std::vector<std::pair<int, int>> components{{0, 3}, {3, 5}};
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    opts.max_step_delta = 1;
+    opts.smooth_weight = 0.0f;
+    const auto solve = [&]() {
+        return solveOptimalSurfaceGrid(H, W, K, costs.data(), valid, opts, pins, components);
+    };
+    const std::vector<int32_t> lower{4, 3, 2, 0, 0, 3, -1, 1, 0, 0};
+    CHECK(solve() == lower);
+
+    opts.smooth_weight = 0.25f;
+    const std::vector<int32_t> constant{4, 4, 4, 0, 0, 4, -1, 4, 0, 0};
+    CHECK(solve() == constant);
+    opts.max_step_delta = 0;
+    CHECK(solve() == constant);
+    CHECK_THROWS_AS(solveOptimalSurfaceGrid(H, W, K, costs.data(), valid, opts, pins), std::invalid_argument);
+}
+
+TEST_CASE("An exact tie after residual flow keeps the smallest optimum")
+{
+    const float costs[] = {0, 1, 1, 0, 1, 0};
+    const uint8_t valid[] = {1, 1, 1};
+    GridSolveOptions opts;
+    opts.max_step_delta = 1;
+    opts.smooth_weight = 1.0f;
+    // Both 011 and 111 cost one. The first is pointwise smaller.
+    const std::vector<int32_t> expected{0, 1, 1};
+    CHECK(solveOptimalSurfaceGrid(1, 3, 2, costs, valid, opts) == expected);
+}
+
+TEST_CASE("The global surface cut preserves large fixed point costs")
+{
+    const float costs[] = {-107374.f, 107374.f, 107374.f, -107374.f, 107374.f, -107374.f};
+    const uint8_t valid[] = {1, 1, 1};
+    GridSolveOptions opts;
+    opts.smooth_weight = 107374.f;
+    const std::vector<int32_t> expected{0, 1, 1};
+    CHECK(solveOptimalSurfaceGrid(1, 3, 2, costs, valid, opts) == expected);
+}
+
 TEST_CASE("A seam conflicting with a later pin is retried without losing the global constraint")
 {
     constexpr int H = 4, W = 6, K = 5;
@@ -278,6 +325,33 @@ TEST_CASE("A seam conflicting with a later pin is retried without losing the glo
     // Invalid unary costs must still fail, even at a pinned vertex.
     costs[2 * K] = std::numeric_limits<float>::quiet_NaN();
     CHECK_THROWS_AS(solve(), std::invalid_argument);
+}
+
+TEST_CASE("Unit tiles respect strided costs, split columns and global pins")
+{
+    constexpr int H = 2, W = 5, K = 2;
+    const std::vector<int32_t> preferred{1, 0, 0, 0, 1, 0, 1, 1, 0, 0};
+    std::vector<float> costs;
+    for (auto k : preferred) {
+        costs.push_back(static_cast<float>(k));
+        costs.push_back(static_cast<float>(1 - k));
+    }
+    const std::vector<uint8_t> valid(H * W, 1);
+    std::vector<int32_t> pins(H * W, -1);
+    GridSolveOptions opts;
+    opts.tile_size = 1;
+    opts.tile_overlap = 0;
+    opts.smooth_weight = 0;
+    opts.max_step_delta = 1;
+    const auto solve = [&]() {
+        return solveOptimalSurfaceGrid(H, W, K, costs.data(), valid.data(), opts, pins.data(), {{0, 2}, {2, 5}});
+    };
+    CHECK(solve() == preferred);
+    opts.max_step_delta = 0;
+    const std::vector<int32_t> split{1, 1, 0, 0, 0, 1, 1, 0, 0, 0};
+    CHECK(solve() == split);
+    pins.back() = 1;
+    CHECK(solve() == std::vector<int32_t>(H * W, 1));
 }
 
 TEST_CASE("2. Multi-sheet trap: stays locked on true sheet across hole while greedy jumps")
