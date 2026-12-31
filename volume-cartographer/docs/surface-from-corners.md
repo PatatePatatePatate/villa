@@ -29,6 +29,16 @@ four points lie on it. Export VC3D point collections as version 1 JSON.
 The order of `--ids` defines the rows and columns. File order and creation
 time are ignored.
 
+If using a local object store, save the points in a single collection.
+With Villa's object export tool available, export that collection to a
+new file in an existing folder. Use the store's object UUID for the export
+and the numeric keys under `points` for the fit.
+
+```sh
+vc_object_export --db /path/to/points.vcobj \
+  --uuid COLLECTION_UUID --output points.json
+```
+
 ```text
 first (top left)       second (top right)
      41  ─────────────────── 13
@@ -46,8 +56,10 @@ collections. Clockwise order would swap the two bottom points.
 
 ## Check the coordinate frame
 
-* `--volume-uuid` is the catalog volume ID. Keep any leading zeros. Exported
-  coordinates are XYZ, while the registered M7 array must be scalar uint8 ZYX.
+* `--volume-uuid` is the annotation reference volume's catalog ID. Keep any
+  leading zeros. Opening only the matching CT in VC3D avoids confusing
+  the active view with the annotation reference in a multi-volume project.
+  Exported coordinates are XYZ. The M7 array must be scalar uint8 ZYX.
   Supply the local Zarr store root, for a standalone level-zero array or a
   pyramid. Do not select a child level directly.
 * Point locations use stored units per native voxel. A source scale factor
@@ -57,6 +69,8 @@ collections. Clockwise order would swap the two bottom points.
   `--source-scale 1`. Explicit arguments must agree with the metadata.
 * Only global, aligned coordinates are supported. Crops with shifted origins,
   per-point frame changes and reduced prediction arrays are unsupported.
+  An export with an unresolved `coordinate_binding` is refused. Re-export
+  in the target frame. Keep the original binding intact.
   When the Zarr store has no volume ID or transform, verify its registration
   yourself. Coordinates inside the array alone cannot establish alignment.
 * Leave room for 44 voxels along both directions of every normal. By default
@@ -67,8 +81,8 @@ collections. Clockwise order would swap the two bottom points.
 
 ## Preview and save
 
-These example IDs are placeholders. Replace the three paths, catalog volume
-ID and point IDs with those for your own data.
+These example IDs are placeholders. Supply your own paths, catalog volume
+ID, source scale and point IDs.
 
 ```sh
 build/bin/vc_surface_from_corners \
@@ -91,6 +105,63 @@ endpoints, with local spacing between 1.2 and 2.8 voxels. Crossed, collapsed
 or nearly collinear inputs and local triangle reversals are rejected.
 
 ## Review the proposal
+
+### Save the surface and inspect the same fit offline
+
+Replace `--dry-run` with `--review new-directory` to write the fitted
+`proposal.tifxyz` and its matching `profiles.json` together. The parent
+directory must already exist. Keep both files with your local licensed data.
+For a CT cross-check, include a **distinct**, registered level-zero CT array
+with the same shape, voxel spacing, origin and orientation as M7. CT may
+be uint8 or uint16. A missing CT chunk is an error even with
+`--allow-sparse`. Where both stores declare physical spacing, the reader
+converts units and the command checks all three axes. When metadata is
+incomplete, verify the spacing and registration against the source scan.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --points points.json --ids 41 13 77 5 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr \
+  --review patch-review --ct /path/to/level-zero-scan.zarr
+```
+
+Open the local [sheet inspector](../scripts/inspect_corners.html) in a browser
+and choose `patch-review/profiles.json`. It runs offline. Select a point
+on the map, then drag or use the arrow keys to follow its row and column.
+Rows and columns start at 1. Compare **M7 scores** and **CT** at the same
+location. Toggle the overlays to see weak bands and competing layers.
+The plotted vertical axis is signed distance in native voxels along each
+local normal. These are curved sections through the starting chart.
+
+CT is optional and sampled only after the fit. One display window spans
+the entire patch, trimming 0.5% at each end with a full-range fallback.
+CT readings are display values from 0 to 255. M7 uses its original 0 to
+255 scale, shown as 0 to 1. If CT has no measurable contrast, check the
+input and its registration. Omit `--ct` for an M7-only view.
+
+### Inspect the result in VC3D
+
+The command prints the saved surface UUID to stderr. In the corresponding
+VC3D project, select a writable surface store. Use **File → Stores → Import
+from Folder…**, choose tifxyz surfaces and select only `proposal.tifxyz`.
+For this native level-zero export, clear **Bind to the active volume**,
+leave the UUID namespace blank and choose a distinct tag. Keep the
+existing coordinates. The chart scale of 0.5 describes knot spacing.
+
+Paste the printed UUID into the ID filter in **Surfaces**. The matching
+row will usually be named `proposal`. Verify its source volume in the
+tooltip, then double-click to focus it. With editing tools off, activate
+the flattened segmentation view. With default shortcuts, press **M** to
+reset offsets, hover over the spot and press **R** to inspect the linked
+CT slices. The inspector's row and column refer to the surface grid.
+The VC3D focus field expects volume coordinates.
+
+Check adjacent layers before assigning review tags. VC3D reads those tags
+separately from the file's `review_status` field. The offline inspector
+has no approval or mesh editing operation.
+
+### Read the command diagnostics
 
 | JSON field | What to check |
 |---|---|

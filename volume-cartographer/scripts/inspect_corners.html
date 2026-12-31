@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-IjFTgO0XKEX1l9Vy+oUnJwPxaJU3aBuiU5TWD0YwZR8=' 'sha256-1Ao9w7mEui4KhJrw7QPdr4hBECeGxSAvu2WIyZFqsaE='; style-src 'sha256-GOZMOSKlPTK2XC7BZ5+TOvUam60USjDNJM4hJzZhOt4='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Sheet inspector · Four-corner review</title>
+<style>
+:root {
+  --bg: #f3f5f3;
+  --paper: #fff;
+  --ink: #162d32;
+  --secondary: #526669;
+  --border: #d7dfdc;
+  --accent: #006c5a;
+  --deep: #10232c;
+  --graph: #09161e;
+  --labels: #c3d4d9;
+  --mint: #58efcf;
+  --gold: #ffd273;
+  --mono: "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important }
+h1, h2, h3, figure, p, dl, dt, dd { margin: 0 }
+h1 { font-size: 23px; letter-spacing: -.037em; line-height: 1.16; font-weight: 680 }
+h2 { font-size: 17px; line-height: 1.3; letter-spacing: -.02em; font-weight: 630 }
+button, input, select { font: inherit; color: inherit }
+button, summary, select, input[type=checkbox], .toggle { cursor: pointer }
+button, select, input[type=number] {
+  border-radius: 8px;
+  min-height: 38px;
+  border: 1px solid #becdc9;
+  background: var(--paper);
+  font-size: 14px;
+}
+button {
+  display: inline-flex; gap: 8px; align-items: center; justify-content: center;
+  font-weight: 580; padding: 8px 14px; white-space: nowrap;
+}
+button:hover, select:hover { background: #eaf1ed }
+.primary { color: white; background: var(--accent); border-color: var(--accent) }
+.primary:hover { background: #005348 }
+button svg, .brand svg { display: block; flex-shrink: 0 }
+:focus-visible { outline: 3px solid #078776; outline-offset: 3px }
+section:focus { outline: none }
+.chart:focus-visible { outline-color: var(--mint) }
+.sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.row { display: flex; gap: 12px; align-items: center }
+.spread { justify-content: space-between }
+.wrap { flex-wrap: wrap }
+main { width: min(1280px, 100%); margin: auto; padding: 22px 26px 26px }
+header { padding-bottom: 18px; border-bottom: 1px solid var(--border) }
+.brand { gap: 12px }
+.brand>svg { color: var(--accent); width: 35px; height: 35px }
+.eyebrow {
+  color: var(--accent); font-size: 10px; text-transform: uppercase; letter-spacing: .14em;
+  font-weight: 730; margin-bottom: 3px;
+}
+.actions { gap: 8px }
+#clear { padding-inline: 9px; color: var(--secondary); border-color: transparent; background: none }
+#clear:hover { color: var(--ink); background: #e5ece8 }
+.local { color: var(--secondary); font-size: 13px; gap: 6px }
+#notice {
+  background: #fff1ef; border: 1px solid #eccdc9; color: #832422;
+  margin-top: 15px; padding: 12px 15px; border-radius: 9px;
+}
+#busy { font-size: 14px; margin-top: 12px; color: var(--secondary) }
+#landing { max-width: 760px; margin: clamp(32px, 9vh, 105px) auto }
+.landing-box {
+  border: 1.5px dashed #9fb6b0; background: var(--paper); text-align: center;
+  border-radius: 20px; padding: clamp(28px, 4vw, 48px) 25px 38px;
+}
+.landing-box .illustration { display: block; max-width: 250px; width: 87%; margin: auto }
+.landing-box h2 { font-weight: 640; letter-spacing: -.035em; font-size: clamp(24px, 3vw, 32px); margin-top: 14px }
+.landing-box p { max-width: 490px; margin: 11px auto 0; line-height: 1.55; color: var(--secondary) }
+.landing-box .row { justify-content: center; margin: 24px auto 0; gap: 10px }
+.landing-box button { min-height: 45px; font-size: 15px; padding: 10px 20px }
+.landing-box .small { font-size: 13px; margin-top: 15px }
+.privacy { color: var(--secondary); margin: 18px auto 0; font-size: 13px; text-align: center }
+code { font: 12px var(--mono) }
+#drop-overlay {
+  position: fixed; inset: 12px; z-index: 20; display: grid; place-items: center;
+  color: var(--accent); background: #f6fcf9f5; border: 2px dashed var(--accent);
+  border-radius: 18px; font-size: 24px; font-weight: 600; pointer-events: none; text-align: center;
+}
+#workspace { margin-top: 16px }
+.file-line { gap: 9px; flex-wrap: wrap }
+#source-tag {
+  padding: 4px 9px; background: #e2eae7; color: #304c49;
+  font-size: 12px; font-weight: 650; border-radius: 5px;
+}
+#source-tag.synthetic { background: #e7e4f9; color: #534390 }
+#dimensions { font-size: 14px; font-weight: 560 }
+#flag-count { color: var(--secondary); font-size: 13px }
+#flag-count.has-flags { color: #853400; font-weight: 650 }
+#flags {
+  background: #fff5e0; color: #67360c; border-radius: 9px;
+  border: 1px solid #ecd7ad; font-size: 14px; padding: 9px 14px; margin-top: 10px;
+}
+summary { font-weight: 600; width: fit-content }
+#flags ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto }
+#flags li { padding: 2px 0 }
+#flag-nav { margin: 8px 0 0; font-size: 13px }
+#flag-nav button { min-height: 30px; padding: 4px 9px; font-size: 13px }
+#flag-nav button:disabled { opacity: .48; cursor: default }
+.toolbar { padding: 12px 0; column-gap: 22px; row-gap: 9px; flex-wrap: wrap }
+.channels { display: inline-flex; background: #e3ebe7; border-radius: 9px; padding: 3px; gap: 3px }
+.channels button {
+  background: transparent; border: 1px solid transparent; padding: 5px 12px;
+  font-size: 13px; color: #405757; min-height: 32px; border-radius: 7px;
+}
+.channels button[aria-pressed=true] {
+  background: white; color: var(--accent); border-color: #bed4ce; box-shadow: 0 1px 2px #101e2912;
+}
+.channels button[aria-pressed=false]:hover { color: var(--ink); background: #eff5f2 }
+.single-channel { font-size: 14px; font-weight: 600 }
+.toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; font-size: 13px; font-weight: 540 }
+.toggle input { margin: 0; accent-color: var(--accent); height: 16px; width: 16px }
+.toggle svg { width: 22px; height: 12px }
+.toggle:has(input:not(:checked)) { color: #6a7376 }
+.toggle-group { gap: 18px }
+.view { display: grid; grid-template-columns: minmax(295px, 29%) minmax(0, 1fr); gap: 16px }
+.rail, .sections { border-radius: 15px; min-width: 0 }
+.rail { background: var(--paper); border: 1px solid var(--border); padding: 18px; align-self: stretch }
+.rail select { font-size: 13px; min-height: 33px; padding: 3px 6px; max-width: 53% }
+.rail-top { gap: 8px }
+.map-frame { margin: 20px 11px 18px 23px }
+#map { position: relative; width: 100%; aspect-ratio: 1; background: var(--graph) }
+.picker {
+  position: relative; touch-action: none; cursor: crosshair;
+  user-select: none; -webkit-user-select: none; min-width: 0;
+}
+#map>svg { overflow: visible }
+.picker:active { cursor: grabbing }
+.picker canvas, .picker>svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: block }
+#map canvas { image-rendering: pixelated }
+.map-axis, .axis { font: 11px var(--mono) }
+.map-axis { color: var(--secondary); position: absolute; pointer-events: none }
+.map-y { right: calc(100% + 6px); transform: translateY(-50%) }
+.map-x { top: calc(100% + 5px); transform: translateX(-50%) }
+.start { top: 0 }.end { top: 100% }.left { left: 0 }.right { left: 100% }
+.bar { margin: 27px 2px 0; color: var(--secondary); gap: 8px; font: 11px var(--mono) }
+#scale { flex: 1; height: 7px; border-radius: 4px; background: #ddd }
+#map-caption { color: var(--secondary); font-size: 12.5px; text-align: center; margin-top: 7px; min-height: 18px }
+.coordinates { border: 0; padding: 0; margin: 16px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+.coordinates label { font-size: 13px; font-weight: 600; color: #354d51 }
+.coordinates input {
+  width: 100%; margin-top: 5px; padding: 5px 9px;
+  min-width: 0; font: 15px var(--mono); color: var(--ink);
+}
+#stats { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 17px }
+#stats h3 { font-size: 13px; font-weight: 580; color: var(--secondary) }
+#stats dl { display: flex; justify-content: space-between; gap: 9px; margin-top: 10px }
+#stats dt { font-size: 12px; color: var(--secondary) }
+#stats dd { font: 550 17px/1.5 var(--mono); color: var(--ink); white-space: nowrap }
+#stats dd span { font-size: 12px; font-weight: 400; color: var(--secondary) }
+#pin-label { color: #805814; font-size: 12px; font-weight: 620 }
+.sections {
+  background: var(--deep); color: #fff; padding: 17px 22px 16px;
+  display: grid; grid-template-rows: auto minmax(0,1fr) minmax(0,1fr); gap: 15px;
+}
+.plot-key { font-size: 13px; color: var(--labels); gap: 8px; flex-wrap: wrap }
+.plot-key .legend { font: 12px var(--mono); gap: 7px }
+#intensity { width: 65px; height: 7px; background: linear-gradient(90deg, #09161e, #dae7ed); border-radius: 4px }
+#axis-help { color: #d7e5e9; font-size: 12.5px }
+.section { min-width: 0; display: flex; flex-direction: column; border-top: 1px solid #30434d; padding-top: 12px }
+.section figcaption { display: flex; gap: 9px; align-items: baseline; flex-wrap: wrap; margin-bottom: 13px }
+.section h3 { font-size: 16px; line-height: 1.28; font-weight: 610; letter-spacing: -.01em }
+.section .index { font-weight: 530; color: #bfd1d6; font-size: 13px }
+.section .index::before { content: "·"; margin-right: 9px }
+.section .highlight { margin-left: auto; color: #dce8e9; font: 12px var(--mono) }
+.chart {
+  --height: clamp(155px, 19.8vh, 226px);
+  flex: 1; min-height: var(--height); margin: 0 10px 22px 33px;
+  background: var(--graph); box-shadow: 0 0 0 1px #98b3ba38;
+}
+.axis { position: absolute; color: var(--labels); pointer-events: none }
+.y-axis { right: calc(100% + 8px); transform: translateY(-50%) }
+.x-axis { top: calc(100% + 5px); transform: translateX(-50%) }
+.x-axis.mid { left: 50% }
+.zero { top: 50% }
+.upright { top: .56% }.lower { top: 99.44% }
+.instructions { color: var(--secondary); font-size: 13px; line-height: 1.5; margin-top: 13px }
+.instructions strong { font-weight: 560; color: var(--ink) }
+#guide {
+  margin-top: 13px; padding: 12px 0; border-top: 1px solid var(--border);
+  color: var(--secondary); font-size: 13px;
+}
+#guide summary { color: var(--ink) }
+#guide ul { margin: 8px 0 0; max-width: 96ch; padding-left: 20px }
+#guide li { margin: 4px 0 }
+@media (max-width: 950px) {
+  main { padding-inline: 18px }
+  .view { grid-template-columns: 265px minmax(0, 1fr); gap: 12px }
+  .rail { padding: 14px }
+  .rail h2 { font-size: 16px }
+  .sections { padding-inline: 17px }
+  #stats dd { font-size: 15px }
+  .chart { --height: 143px }
+}
+@media (max-width: 760px) {
+  main { padding: 16px 14px }
+  header { gap: 10px; padding-bottom: 12px }
+  h1 { font-size: 21px }
+  .eyebrow { font-size: 9px }
+  .brand { gap: 8px }
+  .brand>svg { width: 30px; height: 30px }
+  .view { display: flex; flex-direction: column }
+  .rail { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; align-items: center }
+  .map-frame { margin-top: 14px }
+  .rail-top { flex-wrap: wrap }
+  .rail select { max-width: 100% }
+  .coordinates { margin-top: 0 }
+  .section figcaption { margin-bottom: 10px }
+  .sections { gap: 12px; padding: 13px 15px }
+  .actions { justify-content: flex-end; gap: 6px }
+  .actions button { padding: 7px 10px; min-height: 35px; font-size: 13px }
+  .instructions { margin: 11px 0 0 }
+  .chart { --height: 150px }
+  .toggle-group { gap: 11px }
+  .toolbar { padding: 8px 0 12px; gap: 7px }
+  #workspace { margin-top: 12px }
+}
+@media (max-width: 545px) {
+  .landing-box { padding: 24px 14px 28px }
+  .landing-box .row { flex-direction: column }
+  .landing-box button { width: min(100%,260px) }
+  #landing { margin-top: 30px }
+  .local { font-size: 12px }
+  .actions { width: 100%; justify-content: flex-start }
+  .file-line { gap: 6px 8px }
+  #dimensions { font-size: 13px }
+  .rail { grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 13px }
+  .rail-top { flex-wrap: nowrap }
+  .rail-top select { max-width: 56% }
+  .map-frame { margin: 14px 10px 17px 22px }
+  .map-block { width: min(100%,325px); margin-inline: auto }
+  .coordinates label { display: flex; align-items: center; gap: 7px }
+  .coordinates input { margin: 0; font-size: 16px }
+  #stats { margin-top: 12px; padding-top: 9px }
+  #stats dl { margin-top: 5px }
+  #stats h3 { font-size: 12px }
+  .plot-key { font-size: 12px; gap: 5px }
+  .legend { font-size: 11px }
+  .chart { --height: 124px; margin-left: 29px }
+  .section figcaption { gap: 7px }
+  .section h3 { font-size: 15px }
+  .section .index { font-size: 12px }
+  .section .index::before { margin-right: 6px }
+  .section .highlight { font-size: 11px }
+  .channels button { font-size: 13px; padding: 5px 10px }
+  .toggle { font-size: 12px }
+  .toggle svg { width: 18px }
+  #source-tag { font-size: 11px }
+}
+@media (max-width: 370px) {
+  main { padding-inline: 10px }
+  .section .highlight { display: none }
+  .sections { padding-inline: 11px }
+  .rail { padding: 12px }
+  .toggle-group { gap: 8px }
+  .toggle { gap: 5px }
+  .actions button { padding-inline: 8px }
+}
+@media (pointer:coarse) {
+  button, .channels button, .actions button, .toggle, select, input[type=number], summary { min-height: 44px }
+  input[type=number] { font-size: 16px }
+}
+</style>
+</head>
+<body>
+<main>
+<header class="row spread wrap">
+  <div class="brand row">
+    <svg aria-hidden="true" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+      <path d="M3 15V6h9M24 6h9v9M33 21v9h-9M12 30H3v-9"/>
+      <path d="M6 22Q14 9 21 17T30 15M6 27Q14 14 21 22T30 20"/>
+    </svg>
+    <div><p class="eyebrow">Four-corner review</p><h1>Sheet inspector</h1></div>
+  </div>
+  <div id="local-tag" class="row local">
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
+      <rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6 8V6a4 4 0 1 1 8 0v2"/>
+    </svg>
+    Local only
+  </div>
+  <div id="actions" class="actions row wrap" hidden>
+    <button type="button" class="primary open">Open JSON</button>
+    <button type="button" id="clear">Clear</button>
+  </div>
+</header>
+<input hidden id="chooser" type="file" accept=".json,application/json" aria-label="Choose a local review export">
+<p id="notice" role="alert" hidden></p>
+<p id="busy" role="status" hidden>Reading the selected file on this device…</p>
+<section id="landing" aria-labelledby="start-heading">
+  <div class="landing-box">
+    <svg class="illustration" aria-hidden="true" viewBox="0 0 280 150" fill="none" stroke-linejoin="round">
+      <path d="M19 97L141 41 261 97 141 148Z" fill="#ecf1ee"/>
+      <path d="M17 79L141 24 263 79 141 134Z" fill="#fbfcfa" stroke="#92b3a8" stroke-dasharray="4 4"/>
+      <g stroke="#77a79a" stroke-width="1.15">
+        <path d="M17 79C58 99 97 80 141 134Q203 80 263 79Q221 46 141 24C87 17 61 46 17 79Z" fill="#d2ece1"/>
+        <path d="M42 60Q107 73 164 116M66 43Q135 53 187 101M90 31Q163 39 212 90M115 24Q191 37 237 83"/>
+        <path d="M41 88Q91 32 166 32M67 93Q118 37 190 41M92 101Q144 48 215 52M117 114Q169 63 240 65"/>
+      </g>
+      <path d="M19 79Q50 93 76 94T141 134" stroke="#006b58" stroke-width="2.65"/>
+      <path d="M99 23V114L202 77V8Z" fill="#006b58" fill-opacity=".09" stroke="#006b58" stroke-opacity=".6"/>
+      <path d="M99 89C124 53 148 45 169 50Q188 54 202 43" stroke="#006b58" stroke-width="2.65"/>
+      <g fill="#e2aa4c" stroke="#69491f" stroke-width="1.4">
+        <circle cx="17" cy="79" r="3.7"/><circle cx="141" cy="24" r="3.7"/>
+        <circle cx="263" cy="79" r="3.7"/><circle cx="141" cy="134" r="3.7"/>
+      </g>
+    </svg>
+    <h2 id="start-heading">Inspect a proposed sheet</h2>
+    <p>Drop a review JSON here to compare the fitted surface with its input profiles along rows and columns.</p>
+    <div class="row wrap">
+      <button class="primary open" type="button">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 6V4a1 1 0 0 1 1-1h5l2 3h7a1 1 0 0 1 1 1v2H5L2 17Z"/><path d="M2 17h14l3-8H5"/>
+        </svg>Open JSON
+      </button>
+    </div>
+    <p class="small"><code>vc-corner-review-v1</code> · One file up to 32 MiB</p>
+  </div>
+  <p class="privacy">The viewer reads your file locally in memory and never uploads or saves it.</p>
+</section>
+<section id="workspace" aria-label="Review workspace" hidden tabindex="-1">
+  <div class="file-line row">
+    <span id="source-tag"></span>
+    <span id="dimensions"></span>
+    <span id="flag-count"></span>
+  </div>
+  <details id="flags" hidden>
+    <summary id="flag-heading">Export flags</summary>
+    <ul id="flag-list"></ul>
+    <div class="row" id="flag-nav" hidden>
+      <button type="button" id="flag-previous">Previous</button>
+      <span id="flag-page"></span>
+      <button type="button" id="flag-next">Next</button>
+    </div>
+  </details>
+  <div class="toolbar row spread">
+    <div class="channels" role="group" aria-label="Section channel" id="channels">
+      <button id="m7" type="button" aria-pressed="true">M7 scores</button>
+      <button id="ct" type="button" aria-pressed="false">CT intensity</button>
+    </div>
+    <span id="m7-only" class="single-channel" hidden>M7 scores</span>
+    <div class="toggle-group row">
+      <label class="toggle"><input id="show-fit" type="checkbox" checked>
+        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 9Q11 -1 21 6" fill="none" stroke="#007464" stroke-linecap="round" stroke-width="2.5"/></svg>Fitted curve
+      </label>
+      <label class="toggle"><input id="show-plane" type="checkbox" checked>
+        <svg aria-hidden="true" viewBox="0 0 22 12"><path d="M1 6H21" stroke="#956115" stroke-width="2" stroke-dasharray="6 3"/></svg>Starting plane
+      </label>
+    </div>
+  </div>
+  <div class="view">
+    <aside class="rail" aria-label="Selection and profile values">
+      <div class="map-block">
+        <div class="row spread rail-top">
+          <h2>Patch overview</h2>
+          <select id="layer" aria-label="Overview data">
+            <option value="offset">Offset</option>
+            <option value="signal" id="signal-layer">M7 at fit</option>
+          </select>
+        </div>
+        <div class="map-frame">
+          <div class="picker" id="map" role="group" tabindex="0" aria-label="Patch position"
+               aria-describedby="gesture live" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown">
+            <canvas aria-hidden="true"></canvas>
+            <svg aria-hidden="true">
+              <path class="cross-shadow" stroke="#111e24" stroke-width="3" fill="none"/>
+              <path class="cross" stroke="white" stroke-width="1.2" fill="none"/>
+              <circle id="point" r="5.2" fill="none" stroke="#0b171d" stroke-width="3"/>
+              <circle id="point-ring" r="5.2" stroke="white" stroke-width="1.6" fill="none"/>
+              <g id="pins" fill="#ffce76" stroke="#5b451e" stroke-width="1.1"></g>
+            </svg>
+            <span class="map-axis map-y start" aria-hidden="true">1</span>
+            <span class="map-axis map-y end" id="map-rows" aria-hidden="true"></span>
+            <span class="map-axis map-x left" aria-hidden="true">1</span>
+            <span class="map-axis map-x right" id="map-cols" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="bar row"><span id="low"></span><span id="scale"></span><span id="high"></span></div>
+        <p id="map-caption"></p>
+      </div>
+      <div>
+        <fieldset class="coordinates">
+          <legend class="sr">Selected grid point, numbered from one</legend>
+          <label>Row<input id="row" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
+          <label>Column<input id="col" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
+        </fieldset>
+        <section id="stats">
+          <div class="row spread"><h3>At the selected point</h3><span id="pin-label" hidden>Fixed corner</span></div>
+          <dl>
+            <div><dt>Offset</dt><dd><output id="offset"></output><span> vx</span></dd></div>
+            <div><dt>M7 at fit</dt><dd id="m7-value"></dd></div>
+            <div id="ct-stat" hidden><dt>CT at fit</dt><dd id="ct-value"></dd></div>
+          </dl>
+        </section>
+      </div>
+    </aside>
+    <div class="sections">
+      <div class="plot-key row spread">
+        <div class="legend row"><span id="channel-name"></span><span>0</span><span id="intensity"></span><span id="maximum"></span></div>
+        <span id="axis-help">Vertical axis · normal offset in voxels</span>
+      </div>
+      <figure class="section" id="row-section"></figure>
+      <figure class="section" id="col-section"></figure>
+    </div>
+  </div>
+  <p class="instructions" id="gesture"><strong>Drag the map or either slice.</strong> Use arrow keys on a view to move one point. Hold Shift to move ten. Gold dots mark the four fixed corners.</p>
+  <p class="sr" id="live" aria-live="polite" aria-atomic="true"></p>
+  <details id="guide">
+    <summary>Reading the profiles and handling local data</summary>
+    <ul>
+      <li>Rows and columns start at 1. Rows increase downward on the overview. The upper slice runs left to right across columns. The lower slice follows increasing rows. Horizontal distances follow grid indices. The aspect ratio is for display only.</li>
+      <li>Each profile has 89 samples, from −44 to +44 voxels along its local normal. Positive offsets point upward in both slices. The starting plane is the zero-offset line of the four-corner scaffold.</li>
+      <li>M7 values are surface prediction scores on a 0–1 scale. A bright band alone cannot establish sheet identity. Check the continuity of the fitted curve and its neighboring bands in both directions.</li>
+      <li id="ct-help">CT values are exported 8-bit intensities without density calibration. Switching channels keeps the same fit.</li>
+      <li>At-fit values interpolate the two neighboring depth samples. The overview rescales its offset colors to the largest absolute displacement, rounded up to a whole voxel. Colors describe displacement only.</li>
+      <li>This is a visual review aid. It cannot certify a fit or edit your file. Drop a new export to replace this view. Clear or close the page to release the selected data. The viewer does not upload data or use browser storage.</li>
+    </ul>
+  </details>
+</section>
+<div id="drop-overlay" hidden aria-hidden="true">Drop one review JSON to open it</div>
+<noscript>JavaScript must be enabled to inspect a file locally.</noscript>
+</main>
+<template id="plot-template">
+  <figcaption><h3></h3><span class="index"></span><span class="highlight"></span></figcaption>
+  <div class="chart picker" role="slider" aria-orientation="horizontal" aria-valuemin="1" tabindex="0" aria-describedby="gesture">
+    <canvas aria-hidden="true"></canvas>
+    <svg aria-hidden="true">
+      <path class="grid" stroke="#c7d7e1" stroke-opacity=".15" stroke-width="1" fill="none"/>
+      <path class="plane" stroke="var(--gold)" stroke-width="1.8" stroke-dasharray="8 5" fill="none"/>
+      <path class="cursor" stroke="white" stroke-opacity=".85" stroke-dasharray="2 3" fill="none"/>
+      <g class="curve">
+        <path stroke="#031713" stroke-width="5.1" fill="none" stroke-linejoin="round"/>
+        <path stroke="var(--mint)" stroke-width="2.6" fill="none" stroke-linejoin="round"/>
+        <circle r="4.3" stroke="#063b32" stroke-width="1.8" fill="var(--mint)"/>
+      </g>
+    </svg>
+    <span class="axis y-axis upright" aria-hidden="true">+44</span>
+    <span class="axis y-axis zero" aria-hidden="true">0</span>
+    <span class="axis y-axis lower" aria-hidden="true">−44</span>
+    <span class="axis x-axis left" aria-hidden="true">1</span>
+    <span class="axis x-axis mid" aria-hidden="true"></span>
+    <span class="axis x-axis right" aria-hidden="true"></span>
+  </div>
+</template>
+<script id="review-codec">
+'use strict';
+const DEPTH = 89;
+const ZERO = 44;
+const FILE_LIMIT = 32 * 1024 * 1024;
+const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags']);
+
+class ReviewError extends Error {}
+
+function requireReview(condition, message) {
+  if (!condition) throw new ReviewError(message);
+}
+
+function decodeBytes(source, n, channel) {
+  requireReview(Array.isArray(source) && source.length === n, channel + ' needs 89 samples per point.');
+  const result = new Uint8Array(n);
+  for (let i = 0; i < n; ++i) {
+    const v = source[i];
+    requireReview(Number.isInteger(v) && v >= 0 && v <= 255, 'Scores and intensities must be integers from 0 to 255.');
+    result[i] = v;
+  }
+  return result;
+}
+
+function readReview(raw) {
+  requireReview(raw && typeof raw === 'object' && !Array.isArray(raw) &&
+    raw.format === 'vc-corner-review-v1', 'Choose a vc-corner-review-v1 export.');
+  requireReview(Object.keys(raw).every(key => FIELDS.has(key)), 'Unexpected fields in this review export.');
+  const {rows, cols, offsets, flags} = raw;
+  requireReview([rows, cols].every(n => Number.isInteger(n) && n >= 21 && n <= 181),
+    'Each grid dimension must be an integer from 21 to 181.');
+  const size = rows * cols;
+  requireReview(Array.isArray(flags) && flags.every(x => typeof x === 'string'), 'Flags must be a list of strings.');
+  requireReview(Array.isArray(offsets) && offsets.length === size, 'The export needs one offset per grid point.');
+  const h = new Float64Array(size);
+  let extent = 1;
+  for (let i = 0; i < size; ++i) {
+    const v = offsets[i];
+    requireReview(Number.isFinite(v) && Math.abs(v) <= 42, 'Offsets must be finite numbers from −42 to +42.');
+    h[i] = v;
+    extent = Math.max(extent, Math.abs(v));
+  }
+  const corners = [0, cols - 1, size - cols, size - 1];
+  requireReview(corners.every(p => h[p] === 0), 'The offsets at all four corners must be zero.');
+  const m7 = decodeBytes(raw.m7_u8, size * DEPTH, 'M7');
+  const ct = Object.hasOwn(raw, 'ct_u8') ? decodeBytes(raw.ct_u8, size * DEPTH, 'CT') : null;
+  return {rows, cols, h, flags, corners, m7, ct, extent:Math.ceil(extent)};
+}
+
+// In each row-major profile, slot 0 is −44 and slot 88 is +44.
+function atFit(bytes, offsets, p) {
+  const z = offsets[p] + ZERO;
+  const k = Math.floor(z);
+  const a = p * DEPTH + k;
+  return bytes[a] + (z - k) * (bytes[a+1] - bytes[a]);
+}
+
+</script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const clamp = (x, n) => Math.max(0, Math.min(n-1, x));
+const signed = (value, decimals=2) => {
+  const digits = Math.abs(value).toFixed(decimals);
+  if (Number(digits) === 0) return digits;
+  return (value < 0 ? '−' : '+') + digits;
+};
+
+let model = null;
+let row = 0;
+let col = 0;
+let channel = 'm7';
+let synthetic = false;
+let flagPage = 0;
+let reader = null;
+let frame = 0;
+const pins = el('pins');
+const map = el('map');
+const mapCanvas = map.querySelector('canvas');
+const mapSvg = map.querySelector('svg');
+const flagsPerPage = 10;
+const palettes = {
+  offset: [[36,86,145], [241,242,235], [181,75,36]],
+  m7: [[9,22,30], [218,231,237]],
+  ct: [[0,0,0], [255,255,255]]
+};
+
+function makeSection(id, across) {
+  const host = el(id);
+  host.appendChild(el('plot-template').content.cloneNode(true));
+  const box = host.querySelector('.chart');
+  return {
+    host, box, across,
+    canvas: box.querySelector('canvas'),
+    svg: box.querySelector('svg'),
+    heading: host.querySelector('h3'),
+    label: host.querySelector('.index'),
+    location: host.querySelector('.highlight')
+  };
+}
+const slices = [makeSection('row-section', true), makeSection('col-section', false)];
+
+function setPath(element, path) {
+  element.setAttribute('d', path);
+}
+
+function setPoint(element, x, y) {
+  element.setAttribute('cx', x);
+  element.setAttribute('cy', y);
+}
+
+function dimensions(host, svg) {
+  const {width, height} = host.getBoundingClientRect();
+  svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+  return [width, height];
+}
+
+function raster(canvas, width, height, palette, value) {
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', {alpha:false});
+  const image = context.createImageData(width, height);
+  for (let i = 0; i < width * height; ++i) {
+    const x = value(i) * (palette.length-1);
+    const a = Math.min(Math.floor(x), palette.length-2);
+    const f = x - a;
+    for (let k = 0; k < 3; ++k)
+      image.data[4*i+k] = (1-f) * palette[a][k] + f * palette[a+1][k];
+    image.data[4*i+3] = 255;
+  }
+  context.putImageData(image, 0, 0);
+}
+
+function gradient(palette) {
+  return 'linear-gradient(90deg,' + palette.map(rgb => 'rgb(' + rgb.join(',') + ')').join(',') + ')';
+}
+
+function renderMap() {
+  const {rows, cols, h, extent} = model;
+  const offsets = el('layer').value === 'offset';
+  const palette = palettes[offsets ? 'offset' : channel];
+  raster(mapCanvas, cols, rows, palette, p => offsets
+    ? 0.5 + 0.5 * (h[p] / extent)
+    : atFit(model[channel], h, p) / 255);
+  el('low').textContent = offsets ? signed(-extent,0) : '0';
+  el('high').textContent = offsets ? signed(extent,0) : (channel === 'm7' ? '1' : '255');
+  el('scale').style.background = gradient(palette);
+  el('map-caption').textContent = offsets ? 'Signed normal offset · voxels' :
+    (channel === 'm7' ? 'M7 score at the fitted surface' : 'CT intensity at the fitted surface');
+  el('map-rows').textContent = rows;
+  el('map-cols').textContent = cols;
+  map.style.aspectRatio = String(Math.max(0.95, Math.min(1.7, cols/rows)));
+  el('map-rows').style.top = (100 - 50/rows) + '%';
+  el('map-cols').style.left = (100 - 50/cols) + '%';
+  map.querySelector('.map-y.start').style.top = 50/rows + '%';
+  map.querySelector('.map-x.left').style.left = 50/cols + '%';
+}
+
+function paintMapCursor() {
+  const [w,h] = dimensions(map,mapSvg);
+  const x = i => w*(i+0.5)/model.cols;
+  const y = j => h*(j+0.5)/model.rows;
+  const px = x(col), py = y(row);
+  const path = 'M0 ' + py + 'H' + w + 'M' + px + ' 0V' + h;
+  setPath(mapSvg.querySelector('.cross-shadow'),path);
+  setPath(mapSvg.querySelector('.cross'),path);
+  setPoint(el('point'),px,py);
+  setPoint(el('point-ring'),px,py);
+  while (pins.childElementCount < 4) {
+    const dot = document.createElementNS(mapSvg.namespaceURI, 'circle');
+    dot.setAttribute('r',3.3);
+    pins.appendChild(dot);
+  }
+  model.corners.forEach((p,i) => setPoint(pins.children[i], x(p % model.cols), y(Math.floor(p/model.cols))));
+}
+
+function paintSection(section) {
+  const {box, canvas, svg, across, heading, label, location} = section;
+  const {rows, cols, h} = model;
+  const count = across ? cols : rows;
+  const varying = across ? col : row;
+  const fixed = across ? row : col;
+  const axis = across ? 'Column' : 'Row';
+  const index = i => across ? row * cols + i : i * cols + col;
+  const [w,height] = dimensions(box, svg);
+  const x = i => w*(i+0.5)/count;
+  const y = z => height*(ZERO+0.5-z)/DEPTH;
+  const key = [channel, fixed].join('-');
+  if (section.key !== key) {
+    const bytes = model[channel];
+    raster(canvas, count, DEPTH, palettes[channel], p => {
+      const offset = DEPTH - 1 - Math.floor(p/count);
+      return bytes[index(p % count) * DEPTH + offset] / 255;
+    });
+    section.key = key;
+  }
+  heading.textContent = (across ? 'Row ' : 'Column ') + (fixed+1);
+  label.textContent = across ? 'Across columns' : 'Down rows';
+  location.textContent = axis + ' ' + (varying+1);
+  box.setAttribute('aria-label', axis + ' in ' + heading.textContent.toLowerCase());
+  box.setAttribute('aria-valuemax', count);
+  box.setAttribute('aria-valuenow', varying+1);
+  box.setAttribute('aria-valuetext', axis + ' ' + (varying+1) + ' of ' + count);
+  const middle = Math.floor((count-1)/2);
+  box.querySelector('.x-axis.mid').textContent = middle+1;
+  box.querySelector('.x-axis.right').textContent = count;
+  for (const [part,i] of [['left',0],['mid',middle],['right',count-1]])
+    box.querySelector('.x-axis.'+part).style.left = 100*(i+0.5)/count + '%';
+
+  setPath(svg.querySelector('.grid'), 'M0 '+y(22)+'H'+w+'M0 '+y(-22)+'H'+w);
+  setPath(svg.querySelector('.cursor'), 'M'+x(varying)+' 0V'+height);
+  const baseline = svg.querySelector('.plane');
+  baseline.toggleAttribute('hidden',!el('show-plane').checked);
+  setPath(baseline, 'M0 '+y(0)+'H'+w);
+  const curve = svg.querySelector('.curve');
+  curve.toggleAttribute('hidden',!el('show-fit').checked);
+  let line = '';
+  for (let i = 0; i < count; ++i)
+    line += (i ? 'L' : 'M') + x(i).toFixed(3) + ',' + y(h[index(i)]).toFixed(3);
+  for (const path of curve.querySelectorAll('path')) setPath(path,line);
+  setPoint(curve.querySelector('circle'), x(varying), y(h[index(varying)]));
+}
+
+function repaint() {
+  frame = 0;
+  if (!model) return;
+  paintMapCursor();
+  for (const section of slices) paintSection(section);
+}
+
+function schedulePaint() {
+  if (model && !frame) frame = requestAnimationFrame(repaint);
+}
+
+function selectPoint(r, c) {
+  if (!model) return;
+  row = clamp(r, model.rows);
+  col = clamp(c, model.cols);
+  el('row').value = row+1;
+  el('col').value = col+1;
+  const p = row*model.cols+col;
+  const offset = signed(model.h[p]);
+  const m7 = (atFit(model.m7, model.h, p) / 255).toFixed(3);
+  const ct = model.ct ? atFit(model.ct, model.h, p).toFixed(1) : '';
+  el('pin-label').hidden = !model.corners.includes(p);
+  el('offset').textContent = offset;
+  el('m7-value').textContent = m7;
+  el('ct-value').textContent = ct;
+  el('live').textContent = 'Row '+(row+1)+', column '+(col+1)+', offset '+offset+
+    ' voxels. M7 score '+m7+(model.ct ? ', CT intensity '+ct : '')+'.';
+  schedulePaint();
+}
+
+function setChannel(name) {
+  if (!model || (name === 'ct' && !model.ct)) return;
+  channel = name;
+  const m7 = name === 'm7';
+  el('m7').setAttribute('aria-pressed',String(m7));
+  el('ct').setAttribute('aria-pressed',String(!m7));
+  el('signal-layer').textContent = m7 ? 'M7 at fit' : 'CT at fit';
+  el('channel-name').textContent = m7 ? 'M7 score' : (synthetic ? 'Synthetic intensity' : 'CT intensity');
+  el('maximum').textContent = m7 ? '1' : '255';
+  el('intensity').style.background = gradient(palettes[name]);
+  renderMap();
+  schedulePaint();
+}
+
+function showFlags(page) {
+  const {flags} = model;
+  const many = flags.length !== 1;
+  const text = flags.length+' export flag'+(many ? 's' : '');
+  el('flag-count').textContent = flags.length ? text+' · Review required' : 'No flags supplied · Review required';
+  el('flag-count').classList.toggle('has-flags', flags.length > 0);
+  el('flags').hidden = !flags.length;
+  el('flag-heading').textContent = 'Export flags ('+flags.length+')';
+  flagPage = Math.max(0,Math.min(page,Math.ceil(flags.length/flagsPerPage)-1));
+  const start = flagPage*flagsPerPage;
+  const end = Math.min(start+flagsPerPage,flags.length);
+  const list = el('flag-list');
+  list.replaceChildren();
+  for (let i = start; i < end; ++i) {
+    const item = document.createElement('li');
+    const flag = flags[i];
+    item.textContent = flag.slice(0,4096).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '�')
+      + (flag.length > 4096 ? '… [Long flag shortened for display]' : '');
+    if (!item.textContent.trim()) item.textContent = '(Blank flag)';
+    list.appendChild(item);
+  }
+  list.scrollTop = 0;
+  el('flag-nav').hidden = flags.length <= flagsPerPage;
+  el('flag-page').textContent = (start+1)+'–'+end+' of '+flags.length;
+  el('flag-previous').disabled = start === 0;
+  el('flag-next').disabled = end === flags.length;
+}
+
+function disposeData() {
+  if (model) {
+    model.m7.fill(0);
+    if (model.ct) model.ct.fill(0);
+    model.h.fill(0);
+    model.flags.length = 0;
+  }
+  model = null;
+  synthetic = false;
+  channel = 'm7';
+  row = col = 0;
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+  for (const section of slices) {
+    section.key = null;
+    section.heading.textContent = section.label.textContent = section.location.textContent = '';
+    for (const attr of ['aria-label','aria-valuemax','aria-valuenow','aria-valuetext'])
+      section.box.removeAttribute(attr);
+    for (const tick of section.host.querySelectorAll('.x-axis.mid,.x-axis.right')) tick.textContent = '';
+  }
+  for (const canvas of el('workspace').querySelectorAll('canvas')) canvas.width = canvas.height = 1;
+  for (const svg of [mapSvg, ...slices.map(s => s.svg)]) {
+    for (const path of svg.querySelectorAll('path')) path.removeAttribute('d');
+    for (const point of svg.querySelectorAll('circle')) {
+      point.removeAttribute('cx');
+      point.removeAttribute('cy');
+    }
+  }
+  pins.replaceChildren();
+  for (const key of ['source-tag','dimensions','map-rows','map-cols','live','offset','m7-value',
+                     'ct-value','flag-count','flag-page','flag-heading','low','high','map-caption'])
+    el(key).textContent = '';
+  el('flag-list').replaceChildren();
+  for (const field of [el('row'),el('col')]) {
+    field.value = '';
+    field.removeAttribute('max');
+  }
+  el('chooser').value = '';
+}
+
+function openReview(next, isExample) {
+  disposeData();
+  model = next;
+  synthetic = isExample;
+  const {rows,cols,ct} = model;
+  el('notice').hidden = true;
+  el('workspace').hidden = false;
+  el('actions').hidden = false;
+  el('landing').hidden = true;
+  el('local-tag').hidden = true;
+  el('source-tag').textContent = isExample ? 'Synthetic example' : 'Local export';
+  el('source-tag').classList.toggle('synthetic', isExample);
+  el('dimensions').textContent = rows + ' rows × ' + cols + ' columns';
+  const example = el('actions').querySelector('.example');
+  if (example) example.hidden = isExample;
+  el('row').max = rows;
+  el('col').max = cols;
+  el('show-fit').checked = true;
+  el('show-plane').checked = true;
+  el('layer').value = 'offset';
+  el('guide').open = false;
+  el('flags').open = model.flags.length > 0;
+  el('ct').textContent = isExample ? 'Synthetic CT' : 'CT intensity';
+  el('ct-help').textContent = isExample
+    ? 'The synthetic intensity channel illustrates the display only. It contains no real CT samples.'
+    : 'CT values are exported 8-bit intensities without density calibration. Switching channels keeps the same fit.';
+  el('ct-help').hidden = el('channels').hidden = el('ct-stat').hidden = !ct;
+  el('m7-only').hidden = Boolean(ct);
+  showFlags(0);
+  setChannel('m7');
+  selectPoint(Math.floor(rows/2), Math.floor(cols/2));
+  el('workspace').focus({preventScroll:true});
+}
+
+function cancelRead() {
+  const prior = reader;
+  reader = null;
+  if (prior) {
+    prior.onload = prior.onerror = null;
+    prior.abort();
+  }
+  el('busy').hidden = true;
+}
+
+function clearReview(focus) {
+  cancelRead();
+  disposeData();
+  el('workspace').hidden = el('actions').hidden = el('notice').hidden = true;
+  el('landing').hidden = el('local-tag').hidden = false;
+  if (focus) el('landing').querySelector('.open').focus();
+}
+
+function problem(error) {
+  el('busy').hidden = true;
+  const why = error instanceof ReviewError ? error.message : 'Unable to read a complete review JSON.';
+  el('notice').textContent = why + (model ? ' The previous view is unchanged.' : '');
+  el('notice').hidden = false;
+}
+
+function openFiles(files) {
+  cancelRead();
+  el('notice').hidden = true;
+  if (!files || files.length !== 1) return problem(new ReviewError('Select exactly one review JSON.'));
+  const file = files[0];
+  if (!/\.json$/i.test(file.name)) return problem(new ReviewError('Choose a file ending in .json.'));
+  if (file.size > FILE_LIMIT) return problem(new ReviewError('Choose a review file no larger than 32 MiB.'));
+  if (file.size === 0) return problem(new ReviewError('This file is empty.'));
+  el('busy').hidden = false;
+  const active = new FileReader();
+  reader = active;
+  active.onload = () => {
+    if (reader !== active) return;
+    reader = null;
+    el('busy').hidden = true;
+    try {
+      const review = readReview(JSON.parse(active.result));
+      openReview(review, false);
+    } catch (error) {
+      problem(error);
+    }
+  };
+  active.onerror = () => {
+    if (reader !== active) return;
+    reader = null;
+    problem(new ReviewError('The selected file could not be read.'));
+  };
+  try { active.readAsText(file); }
+  catch (error) { cancelRead(); problem(error); }
+}
+
+for (const button of document.querySelectorAll('.open'))
+  button.addEventListener('click', () => el('chooser').click());
+el('chooser').addEventListener('change', event => {
+  openFiles(event.target.files);
+  event.target.value = '';
+});
+el('clear').addEventListener('click', () => clearReview(true));
+window.addEventListener('pagehide', () => clearReview(false));
+
+let dragDepth = 0;
+window.addEventListener('dragenter', event => {
+  event.preventDefault();
+  if (event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files')) {
+    ++dragDepth;
+    el('drop-overlay').hidden = false;
+  }
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth-1);
+  if (!dragDepth) el('drop-overlay').hidden = true;
+});
+window.addEventListener('dragover', event => {
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('drop', event => {
+  event.preventDefault();
+  dragDepth = 0;
+  el('drop-overlay').hidden = true;
+  openFiles(event.dataTransfer && event.dataTransfer.files);
+});
+window.addEventListener('dragend', () => {
+  dragDepth = 0;
+  el('drop-overlay').hidden = true;
+});
+
+el('flag-previous').addEventListener('click', () => showFlags(flagPage-1));
+el('flag-next').addEventListener('click', () => showFlags(flagPage+1));
+el('m7').addEventListener('click', () => setChannel('m7'));
+el('ct').addEventListener('click', () => setChannel('ct'));
+el('layer').addEventListener('change', () => { if (model) renderMap(); });
+for (const id of ['show-fit','show-plane']) el(id).addEventListener('change', schedulePaint);
+
+for (const key of ['row','col']) {
+  const input = el(key);
+  function commit(final) {
+    if (!model) return;
+    const value = input.valueAsNumber;
+    if (Number.isInteger(value) && value >= 1 && value <= Number(input.max)) {
+      if (key === 'row') selectPoint(value-1,col);
+      else selectPoint(row,value-1);
+    } else if (final) {
+      input.value = (key === 'row' ? row : col)+1;
+    }
+  }
+  input.addEventListener('input', () => commit(false));
+  input.addEventListener('change', () => commit(true));
+  input.addEventListener('blur', () => commit(true));
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); commit(true); input.select(); }
+  });
+}
+
+// The overview picks both coordinates. Each slice varies only its own
+// horizontal axis, keeping the other slice synchronized with the selection.
+function bindPicker(host, direction) {
+  let pointer = null;
+  function pick(event) {
+    if (!model) return;
+    const area = host.getBoundingClientRect();
+    const x = (event.clientX - area.left) / area.width;
+    const y = (event.clientY - area.top) / area.height;
+    if (direction === 'map') selectPoint(Math.floor(y*model.rows), Math.floor(x*model.cols));
+    else if (direction === 'column') selectPoint(row, Math.floor(x*model.cols));
+    else selectPoint(Math.floor(x*model.rows),col);
+  }
+  host.addEventListener('pointerdown', event => {
+    if (!model || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    host.focus({preventScroll:true});
+    pointer = event.pointerId;
+    host.setPointerCapture(pointer);
+    pick(event);
+  });
+  host.addEventListener('pointermove', event => {
+    if (pointer === event.pointerId) pick(event);
+  });
+  for (const name of ['pointerup','pointercancel','lostpointercapture']) {
+    host.addEventListener(name, event => {
+      if (pointer === event.pointerId) pointer = null;
+    });
+  }
+  host.addEventListener('keydown', event => {
+    if (!model || event.altKey || event.metaKey || event.ctrlKey) return;
+    const k = event.key, delta = event.shiftKey ? 10 : 1;
+    if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home','End','PageUp','PageDown'].includes(k))
+      return;
+    event.preventDefault();
+    if (direction === 'map') {
+      if (k === 'Home') selectPoint(0,0);
+      if (k === 'End') selectPoint(model.rows-1,model.cols-1);
+      if (k === 'ArrowLeft') selectPoint(row,col-delta);
+      if (k === 'ArrowRight') selectPoint(row,col+delta);
+      if (k === 'ArrowUp') selectPoint(row-delta,col);
+      if (k === 'ArrowDown') selectPoint(row+delta,col);
+      if (k === 'PageUp') selectPoint(row-10,col);
+      if (k === 'PageDown') selectPoint(row+10,col);
+      return;
+    }
+    const current = direction === 'column' ? col : row;
+    const max = (direction === 'column' ? model.cols : model.rows)-1;
+    const next = {
+      Home:0, End:max, ArrowLeft:current-delta, ArrowRight:current+delta,
+      ArrowUp:current+delta, ArrowDown:current-delta, PageUp:current+10, PageDown:current-10
+    }[k];
+    if (direction === 'column') selectPoint(row,next);
+    else selectPoint(next,col);
+  });
+}
+
+bindPicker(map, 'map');
+bindPicker(slices[0].box, 'column');
+bindPicker(slices[1].box, 'row');
+const resize = new ResizeObserver(schedulePaint);
+for (const node of [map, ...slices.map(s => s.box)]) resize.observe(node);
+</script>
+</body>
+</html>
