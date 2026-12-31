@@ -368,14 +368,8 @@ Path mergePaths(Arrival row, Arrival col, int rows, int distance)
 }
 
 template<std::size_t Count>
-float consensus(const std::array<Path, Count>& paths)
+float weightedHeight(const std::array<Path, Count>& paths, const std::array<float, Count>& weight)
 {
-    float best = paths.front().cost;
-    for (const auto& p : paths) best = std::min(best, p.cost);
-    std::array<float, Count> weight;
-    for (std::size_t i = 0; i < Count; ++i)
-        weight[i] = std::exp(-0.1f * (paths[i].cost - best)) / (24.f + paths[i].distance);
-
     float height = 0;
     for (int pass = 0; pass <= 3; ++pass) {
         float total = 0, sum = 0;
@@ -390,8 +384,20 @@ float consensus(const std::array<Path, Count>& paths)
     return height;
 }
 
+template<std::size_t Count>
+float consensus(const std::array<Path, Count>& paths)
+{
+    float best = paths.front().cost;
+    for (const auto& p : paths) best = std::min(best, p.cost);
+    std::array<float, Count> weight;
+    for (std::size_t i = 0; i < Count; ++i)
+        weight[i] = std::exp(-0.1f * (paths[i].cost - best)) / (24.f + paths[i].distance);
+
+    return weightedHeight(paths, weight);
+}
+
 template<int Side>
-void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std::vector<float>& h)
+auto guidePaths(int n, std::vector<Edge>& edges)
 {
     preparePaths(edges, n);
     std::vector<std::array<Path, Side * Side>> paths(n * n);
@@ -422,6 +428,13 @@ void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std
             }
         }
     }
+    return paths;
+}
+
+template<int Side>
+void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std::vector<float>& h)
+{
+    const auto paths = guidePaths<Side>(n, edges);
 
     // Favor phase where it already has strong support. Smooth only the
     // bounded correction, keeping every guide at zero.
@@ -499,6 +512,93 @@ std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles,
     return h;
 }
 
+void validateWideProfiles(int rows, int cols, std::span<const float> profiles)
+{
+    const auto valid = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
+    if (!valid(rows) || !valid(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
+        throw std::invalid_argument("Expected 81..641 samples per axis in steps of 80, with 89 depths");
+    validateProfiles(profiles);
+}
+
+constexpr int kPitch = 80;
+
+// Directions must be vertical then horizontal, both in local row-major
+// order for guidePaths. Keep global endpoint indices for the final fit.
+std::vector<Edge> cellEdges(int rows, int cols, int top, int left, std::span<const float> profiles)
+{
+    // Analytic smoothing reaches 3 knots, and edge smoothing another 4.
+    constexpr int halo = 7;
+    const int first = std::max(0, top - halo), begin = std::max(0, left - halo);
+    const int h = std::min(rows, top + kPitch + 1 + halo) - first;
+    const int w = std::min(cols, left + kPitch + 1 + halo) - begin;
+    cv::Mat1f block(h * w, kDepth);
+    for (int r = 0; r < h; ++r)
+        std::copy_n(profiles.data() + ((first + r) * cols + begin) * kDepth, w * kDepth, block[r * w]);
+
+    const auto measured = measureEdges(analyticSignal(block, h, w), h, w);
+    std::vector<Edge> edges;
+    constexpr int count = 2 * kPitch * (kPitch + 1);
+    edges.reserve(count);
+    for (const auto& e : measured) {
+        const int r = first + e.a / w, c = begin + e.a % w;
+        const bool down = e.b - e.a == w;
+        if (r < top || c < left || r + down > top + kPitch || c + !down > left + kPitch) continue;
+        auto& core = edges.emplace_back(e);
+        core.a = r * cols + c;
+        core.b = core.a + (down ? cols : 1);
+    }
+    if (edges.size() != count) throw std::runtime_error("Incomplete guide cell");
+    return edges;
+}
+
+void guideTarget(const std::array<Path, 4>& paths, int r, int c, float& depth, float& agreement)
+{
+    // Taper a guide to zero at the opposite cell boundary. Both cells on
+    // a shared edge then use exactly the same two one-dimensional paths.
+    const auto taper = [](int d) { return 1.f - square(square(float(d) / kPitch)); };
+    std::array<float, 4> weight;
+    for (int i = 0; i < 4; ++i) {
+        const float window = taper(r - (i / 2) * kPitch) * taper(c - (i % 2) * kPitch);
+        weight[i] = window * std::exp(-.1f * paths[i].cost) / (24.f + paths[i].distance);
+    }
+    depth = weightedHeight(paths, weight);
+    float total = 0, variance = 0;
+    for (int i = 0; i < 4; ++i) {
+        total += weight[i];
+        variance += weight[i] * square(paths[i].height - depth);
+    }
+    agreement = 1.f / std::hypot(1.f, std::sqrt(variance / total) / 3.f);
+}
+
+void measureCell(int rows, int cols, int top, int left, std::span<const float> profiles,
+                 std::vector<float>& depth, std::vector<float>& agreement, std::vector<BandEdge>& edges)
+{
+    constexpr int n = kPitch + 1;
+    auto raw = cellEdges(rows, cols, top, left, profiles);
+    auto motion = raw; // Path integration smooths the edge profiles in place.
+    const auto paths = guidePaths<2>(n, motion);
+    for (int r = 0; r < n; ++r) {
+        for (int c = 0; c < n; ++c) {
+            const int p = (top + r) * cols + left + c;
+            float value, confidence;
+            guideTarget(paths[r * n + c], r, c, value, confidence);
+            if (((r == 0 && top) || (c == 0 && left)) && std::abs(depth[p] - value) > 1e-4f)
+                throw std::runtime_error("Inconsistent shared guide path");
+            depth[p] = value;
+            agreement[p] = confidence;
+        }
+    }
+
+    // Shared edges map to the same global slot. The robust fit uses guide
+    // agreement for the depth target, and no extra factor on slope errors.
+    const int vertical = (rows - 1) * cols;
+    for (auto& e : raw) {
+        selectBand(e, depth, 3.5f);
+        const int pos = e.b - e.a == cols ? e.a : vertical + e.a - e.a / cols;
+        edges[pos] = {e.a, e.b, e.slope, 1.f};
+    }
+}
+
 } // namespace
 
 std::vector<float> fitCornerPhase(int rows, int cols, std::span<const float> profiles)
@@ -515,10 +615,7 @@ std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> prof
 
 std::vector<float> fitWidePhase(int rows, int cols, std::span<const float> profiles)
 {
-    const auto valid = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
-    if (!valid(rows) || !valid(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
-        throw std::invalid_argument("Expected 81..641 samples per axis in steps of 80, with 89 depths");
-    validateProfiles(profiles);
+    validateWideProfiles(rows, cols, profiles);
     constexpr double bend = 4.5, ridge = .0005;
     const int gr = 1 + (rows - 1) / 80, gc = 1 + (cols - 1) / 80;
     const PinnedGrid freeFit(rows, cols, gr, gc, bend, 0.), ridgeFit(rows, cols, gr, gc, bend, ridge);
@@ -573,6 +670,28 @@ std::vector<float> fitWidePhase(int rows, int cols, std::span<const float> profi
         return edges;
     };
     return fitBands(rows, cols, ridge, freeFit, ridgeFit, prepare);
+}
+
+std::vector<float> fitWidePathPhase(int rows, int cols, std::span<const float> profiles)
+{
+    validateWideProfiles(rows, cols, profiles);
+    std::vector<float> depth(rows * cols), agreement(depth.size());
+    std::vector<BandEdge> edges((rows - 1) * cols + rows * (cols - 1));
+    for (int r = 0; r < rows - 1; r += kPitch)
+        for (int c = 0; c < cols - 1; c += kPitch)
+            measureCell(rows, cols, r, c, profiles, depth, agreement, edges);
+
+    constexpr double screen = .003;
+    const PinnedGrid fit(rows, cols, 1 + (rows - 1) / kPitch, 1 + (cols - 1) / kPitch, 4.5, screen);
+    auto z = fit.solve(phaseRhs({cols, rows}, edges, depth, {}, screen));
+    std::vector<float> target(z.size());
+    for (int pass = 0; pass < 3; ++pass) {
+        for (std::size_t p = 0; p < z.size(); ++p)
+            target[p] = z[p] + agreement[p] * (depth[p] - z[p]);
+        z = fit.solve(phaseRhs({cols, rows}, edges, target, z, screen));
+    }
+    for (auto& v : z) v = std::clamp(v, -42.f, 42.f);
+    return z;
 }
 
 std::vector<float> fitPathPhase(int rows, int cols, std::span<const float> profiles)

@@ -65,4 +65,44 @@ TEST_CASE("wide phase requires complete finite normalized profiles on the exact 
     x.pop_back();
     CHECK_THROWS_AS((void)fitWidePhase(81, 81, x), std::invalid_argument);
 }
+
+TEST_CASE("wide path phase matches the guide trajectory reference on square and rectangular grids")
+{
+    // Independent guide_path.fit means on wide_test::layers.
+    struct Example { int rows, cols; double mean; };
+    for (const auto& [rows, cols, mean] : {Example{81,81,.22218194}, Example{161,241,.09952288},
+                                         Example{241,81,.13304781}}) {
+        const auto x = wide_test::layers(rows, cols);
+        const auto z = vc::snap::fitWidePathPhase(rows, cols, x);
+        REQUIRE(int(z.size()) == rows * cols);
+        double total = 0;
+        for (int i = 0; i < rows * cols; ++i) {
+            const int r = i / cols, c = i % cols;
+            if (r % 80 == 0 && c % 80 == 0) CHECK(z[i] == 0.f);
+            const double error = std::abs(z[i] - wide_test::depth(r, c));
+            REQUIRE(error < .5);
+            total += error;
+        }
+        CHECK(std::abs(total / z.size() - mean) < 1e-4);
+    }
+}
+
+TEST_CASE("wide path phase rejects incomplete guides and invalid or constant profiles")
+{
+    using vc::snap::fitWidePathPhase;
+    std::vector<float> x(81 * 81 * 89);
+    CHECK_THROWS_AS((void)fitWidePathPhase(81, 81, x), std::invalid_argument);
+    x.back() = 1.f;
+    for (int n : {-1, 0, 80, 82, 160, 642, 721, std::numeric_limits<int>::max()}) {
+        CHECK_THROWS_AS((void)fitWidePathPhase(n, 81, x), std::invalid_argument);
+        CHECK_THROWS_AS((void)fitWidePathPhase(81, n, x), std::invalid_argument);
+    }
+    for (float v : {-1.f, 1.01f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+        x[100] = v;
+        CHECK_THROWS_AS((void)fitWidePathPhase(81, 81, x), std::invalid_argument);
+    }
+    x[100] = 0.f;
+    x.pop_back();
+    CHECK_THROWS_AS((void)fitWidePathPhase(81, 81, x), std::invalid_argument);
+}
 } // namespace

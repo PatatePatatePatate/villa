@@ -547,3 +547,64 @@ TEST_CASE("Patch contours preserve the original triangle number across uint16 ba
         CHECK(covered >= 240);
     }
 }
+
+TEST_CASE("Guide fit comparison keeps the saved surface first and uses one physical CT plane")
+{
+    Scan scan(81, 81);
+    CornerInspection review;
+    const auto fit = [&](GuideFit method, bool pair) {
+        scan.options.guideFit = method;
+        scan.options.compareGuides = pair;
+        return surfaceFromGuidePatch(scan.corners, 2, 2, *scan.m7.array, scan.options,
+                                     &review, scan.ct.array.get());
+    };
+    CHECK_THROWS_AS((void)fit(GuideFit::Joint, true), std::invalid_argument);
+    scan.options.sections = true;
+    scan.options.sectionAt = {{20, 20}, {40, 40}};
+    CHECK_THROWS_AS((void)scan.fit(review), std::invalid_argument);
+    const auto global = fit(GuideFit::Global, false);
+    const auto single = fit(GuideFit::Joint, false);
+    CHECK(global.xyz() != single.xyz());
+    CHECK(single.metadata().extra.at("method") == "guide-patch-joint-v1");
+    CHECK(review.sections.at("methods").at(0).at("name") == "Joint");
+    REQUIRE(review.sections.at("methods").size() == 1);
+
+    const auto g = fit(GuideFit::Global, true);
+    const auto forward = review.sections;
+    const auto j = fit(GuideFit::Joint, true);
+    const auto& reverse = review.sections;
+    CHECK(g.xyz() == global.xyz());
+    CHECK(j.xyz() == single.xyz());
+    const auto& gf = g.metadata().extra.at("corner_fit");
+    const auto& jf = j.metadata().extra.at("corner_fit");
+    CHECK(gf.at("max_guide_disagreement").get<double>() > 0);
+    for (const auto* key : {"guide_disagreement_cell", "max_guide_disagreement", "mean_guide_disagreement"})
+        CHECK(gf.at(key) == jf.at(key));
+    CHECK(forward.at("window") == reverse.at("window"));
+    CHECK(forward.at("methods")[0] == reverse.at("methods")[1]);
+    CHECK(forward.at("methods")[1] == reverse.at("methods")[0]);
+    REQUIRE(reverse.at("sections").size() == 2);
+    for (const auto& saved : reverse.at("sections")) {
+        const auto& xyz = saved.at("xyz");
+        REQUIRE(xyz.size() == 2);
+        REQUIRE(saved.at("contours").size() == 2);
+        CHECK(std::lround(xyz[0][2].get<double>()) == saved.at("z").get<int>());
+        const int row = saved.at("row"), col = saved.at("col");
+        for (int d = 0; d < 3; ++d) {
+            const int k = (row * 81 + col) * 3 + d;
+            CHECK(xyz[0][d].get<double>() - xyz[1][d].get<double>() ==
+                  double(j.xyz()[k]) - g.xyz()[k]);
+        }
+    }
+    scan.options.sectionAt.clear();
+    const auto proposed = fit(GuideFit::Joint, true);
+    const auto& extra = proposed.metadata().extra;
+    const auto peak = extra.at("corner_fit").at("guide_disagreement_cell").get<std::array<int, 2>>();
+    bool found = false;
+    for (const auto& site : review.sections.at("sections")) {
+        if (site.at("row") == std::clamp(peak[0], 1, 79) &&
+            site.at("col") == std::clamp(peak[1], 1, 79))
+            found = true;
+    }
+    CHECK(found);
+}

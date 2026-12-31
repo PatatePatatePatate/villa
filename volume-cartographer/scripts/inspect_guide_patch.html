@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-h91eKuBU3jUphjlgI4s725KvUxDIqh9hk5v1xc4Xw+g='; style-src 'sha256-cuZdPGCDMC4/5IhmcTvzjVhkc1QKmznDrYG+qUjMYiQ='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-a0xxHJMNuwXInLCwUv1VzeSRAAISgxetr9Jnjk0zf20='; style-src 'sha256-cuZdPGCDMC4/5IhmcTvzjVhkc1QKmznDrYG+qUjMYiQ='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Guide patch inspector · Local CT</title>
 <style>
 :root {
@@ -687,6 +687,50 @@ function reduceContours(ctx,w,h,box){
   }
   ctx.putImageData(image,0,0);
 }
+// Reserve the probe and every marker before placing numbers. Prefer the
+// selected site, and leave the gallery as the fallback for crowded spots.
+function drawSites(ctx,x,y,width,height){
+  const sites=data.sections.map((s,i)=>({u:x(s.col*2),v:y(s.row*2),i}));
+  const occupied=[];
+  const reserve=(u,v,r)=>occupied.push([u-r,v-r,u+r,v+r]);
+  if($('probe').checked)reserve(x(point.col*2),y(point.row*2),19);
+  for(const {u,v,i} of sites){
+    const r=i===section?10:4;
+    drawMark(ctx,u,v,r,i===section?colors[2]:'#a8d7e1',true);
+    reserve(u,v,r+3);
+  }
+  ctx.font='600 10px Menlo,monospace';
+  const w=18,h=14;
+  function label({u,v,i}){
+    if((width<=215&&i!==section)||u<0||v<0||u>=width||v>=height)return;
+    let best=null,penalty=Infinity;
+    for(const d of [i===section?14:8,20]){
+      const positions=[[d,-h-3],[-w-d,-h-3],[d,3],[-w-d,3],[-w/2,-h-d],[-w/2,d],
+        [d,-h/2],[-w-d,-h/2]];
+      if(i===section)positions.push([d,-h-d],[-w-d,-h-d],[d,d],[-w-d,d]);
+      for(const [dx,dy] of positions){
+        const a=Math.round(u+dx),b=Math.round(v+dy);
+        if(a<1||b<1||a+w>=width||b+h>=height)continue;
+        if(occupied.some(([l,t,r,s])=>a<=r&&a+w>=l&&b<=s&&b+h>=t))continue;
+        const distance=p=>(p.u-a-w/2)**2+(p.v-b-h/2)**2;
+        // Only the gold number is distinguishable when no free position
+        // is closest to its own marker. Use the least ambiguous one.
+        const cost=distance(sites[i])-Math.min(...sites.map(distance));
+        if(cost<penalty){best=[a,b];penalty=cost}
+        if(!penalty)break;
+      }
+      if(!penalty)break;
+    }
+    if(!best||(i!==section&&penalty>0))return;
+    const [a,b]=best;
+    ctx.fillStyle='#041516e8';ctx.fillRect(a,b,w,h);
+    ctx.fillStyle=i===section?colors[2]:'#e1eded';
+    ctx.fillText(digits(i+1),a+3,b+10,12);
+    occupied.push([a-1,b-1,a+w+1,b+h+1]);
+  }
+  label(sites[section]);
+  for(const site of sites)if(site.i!==section)label(site);
+}
 function draw(el,v,id){
   const {width:css,height:cssH}=el.getBoundingClientRect();
   if(css<1||cssH<1)return;
@@ -714,19 +758,7 @@ function draw(el,v,id){
   if(el===native){
     if($('probe').checked)drawMark(ctx,x(xy.x),y(xy.y),6,'#fff');
   }else{
-    if($('sites').checked){
-      data.sections.forEach((s,i)=>{
-        const cur=i===section;
-        const u=x(s.col*2),w=y(s.row*2);
-        drawMark(ctx,u,w,cur?10:4,cur?colors[2]:'#a8d7e1',true);
-        if(css>215||cur){
-          ctx.font='600 10px Menlo,monospace';
-          const a=u+(u>css-24?-21:7),b=w+(w<17?20:-7);
-          ctx.fillStyle='#041516d9';ctx.fillRect(a-2,b-10,16,13);
-          ctx.fillStyle=cur?colors[2]:'#e1eded';ctx.fillText(digits(i+1),a,b);
-        }
-      });
-    }
+    if($('sites').checked)drawSites(ctx,x,y,css,cssH);
     if($('probe').checked)drawMark(ctx,x(point.col*2),y(point.row*2),6,'#fff');
   }
   el.classList.toggle('zoomed',v.zoom>1);

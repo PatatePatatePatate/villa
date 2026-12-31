@@ -105,6 +105,10 @@ int main(int argc, char** argv)
             "Use nine IDs in 3 by 3 row order for one 161 by 161 surface instead of four corners")
         ("guide-shape", po::value(&guideShape)->multitoken(),
             "Use ROWS COLS guides (2 to 9 per axis) in row order, with 80 intervals per guide spacing")
+        ("guide-fit", po::value<std::string>(),
+            "With --guide-shape select global (default) or joint (experimental paths)")
+        ("compare-guides", po::bool_switch(&options.compareGuides),
+            "Review both guide fits on identical CT sections, saving only the selected surface")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
             "Use the experimental path fit (81 x 81 with four points, 161 x 161 with nine)")
         ("compare-paths", po::bool_switch(&options.comparePaths),
@@ -163,6 +167,14 @@ int main(int argc, char** argv)
         } else if (!guideGrid && selected.size() != 4) {
             throw std::invalid_argument("specify four ordered --ids");
         }
+        if (args.count("guide-fit")) {
+            const auto mode = args.at("guide-fit").as<std::string>();
+            if (guideShape.empty() || (mode != "global" && mode != "joint"))
+                throw std::invalid_argument("choose --guide-fit global or joint with --guide-shape");
+            if (mode == "joint") options.guideFit = vc::snap::GuideFit::Joint;
+        }
+        if (options.compareGuides && (guideShape.empty() || !options.sections))
+            throw std::invalid_argument("--compare-guides requires --guide-shape and CT sections");
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
         if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");

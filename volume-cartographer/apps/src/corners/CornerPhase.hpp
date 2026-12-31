@@ -24,6 +24,11 @@ namespace vc::snap {
 // layout, range checks and row-major return format as fitCornerPhase.
 [[nodiscard]] std::vector<float> fitWidePhase(int rows, int cols, std::span<const float> profiles);
 
+// Joint guide paths on the fitWidePhase lattice. Propagate from the four
+// guides of each cell, then reconcile the motion on the entire chart.
+// Same input, guide constraints, limits and failure rules as fitWidePhase.
+[[nodiscard]] std::vector<float> fitWidePathPhase(int rows, int cols, std::span<const float> profiles);
+
 // Optional path correction for an 81 x 81 or 161 x 161 grid. Uses the
 // fitCornerPhase profile layout and base settings for both sizes. All four
 // or nine vertices with row and column divisible by 80 stay at zero.

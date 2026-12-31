@@ -376,8 +376,12 @@ vcr::tifxyz::Surface fitSurface(
     if (chart.wide) {
         if (options.pathConsensus || options.comparePaths || options.editable)
             throw std::invalid_argument("a guide patch requires a global phase fit");
-        if (inspection && !options.sections)
+        if ((inspection || options.compareGuides) && !options.sections)
             throw std::invalid_argument("a guide patch review requires CT sections");
+        if (options.guideFit != GuideFit::Global && options.guideFit != GuideFit::Joint)
+            throw std::invalid_argument("unknown guide fit");
+    } else if (options.guideFit != GuideFit::Global || options.compareGuides) {
+        throw std::invalid_argument("guide fit selection requires a rectangular guide patch");
     }
     if (!options.sectionAt.empty()) {
         if (!chart.wide || !options.sections)
@@ -404,11 +408,12 @@ vcr::tifxyz::Surface fitSurface(
     }
     const auto stack = sampleM7(chart, m7, options.allowSparse);
     const auto solve = [&](bool paths) {
+        if (chart.wide) return paths ? fitWidePathPhase(h, w, stack) : fitWidePhase(h, w, stack);
         if (paths) return fitPathPhase(h, w, stack);
-        if (chart.wide) return fitWidePhase(h, w, stack);
         return four ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     };
-    const auto original = solve(options.pathConsensus);
+    const bool joint = options.guideFit == GuideFit::Joint;
+    const auto original = solve(chart.wide ? joint : options.pathConsensus);
     const auto request = options.corrections ? edit::read(*options.corrections) : edit::Request{options.assisted, {}};
     if (request.assisted && !options.assisted)
         throw std::invalid_argument("use --assisted with this set of noisy measurements");
@@ -455,14 +460,42 @@ vcr::tifxyz::Surface fitSurface(
     double totalDifference = 0;
     double maxDifference = 0;
     int peak = 0;
+    // Legacy profiles report signed-depth differences. Guide comparisons
+    // use Euclidean distances between the final float32 XYZ positions.
+    const auto compare = [&](std::span<const float> proposal) {
+        auto other = chart.xyz;
+        for (int i = 0; i < h * w; ++i) {
+            const float dz = proposal[i];
+            if (!(std::abs(dz) <= radius - 2) ||
+                ((i / w) % 80 == 0 && (i % w) % 80 == 0 && dz != 0))
+                throw std::runtime_error("invalid comparison offset");
+            for (int a = 0; a < 3; ++a) other[3*i+a] += dz * chart.normals[3*i+a];
+            const double delta = chart.wide ? cv::norm(point(other, i) - point(xyz, i))
+                                            : std::abs(double(dz) - offsets[i]);
+            totalDifference += delta;
+            if (delta > maxDifference) {
+                maxDifference = delta;
+                peak = i;
+            }
+        }
+        checkFaces(chart, other);
+        return other;
+    };
     nlohmann::json editing;
     const auto diagnostics = cornerReview(h, w, stack, offsets);
     if (inspection && chart.wide) {
         // Keep only the rendered packet. A full normal-profile dump for
         // a 641 by 641 chart would contain over 73 million display values.
         CornerInspection review;
-        review.sections = section::reviewGuidePatch(*ct, h, w, xyz, options.sectionAt, offsets,
-                                                    diagnostics.weakCell);
+        std::vector<section::GuideView> views{{joint ? "Joint" : "Global", xyz}};
+        std::vector<float> other;
+        if (options.compareGuides) {
+            const auto alternative = solve(!joint);
+            other = compare(alternative);
+            views.push_back({joint ? "Global" : "Joint", other});
+        }
+        review.sections = section::reviewGuidePatch(*ct, h, w, views, options.sectionAt, offsets,
+                                                    diagnostics.weakCell, maxDifference > 0 ? peak : -1);
         *inspection = std::move(review);
     } else if (inspection) {
         CornerInspection review;
@@ -473,21 +506,7 @@ vcr::tifxyz::Surface fitSurface(
             // curve as a path estimate in the exported profile inspector.
             if (options.comparePaths) review.alternativeOffsets = solve(!options.pathConsensus);
             const auto& comparison = edited ? original : review.alternativeOffsets;
-            other = chart.xyz;
-            for (int i = 0; i < h * w; ++i) {
-                const float dz = comparison[i];
-                if (!(std::abs(dz) <= radius - 2) ||
-                    ((i / w) % 80 == 0 && (i % w) % 80 == 0 && dz != 0))
-                    throw std::runtime_error("invalid comparison offset");
-                for (int a = 0; a < 3; ++a) other[3*i+a] += dz * chart.normals[3*i+a];
-                const double delta = std::abs(double(dz) - offsets[i]);
-                totalDifference += delta;
-                if (delta > maxDifference) {
-                    maxDifference = delta;
-                    peak = i;
-                }
-            }
-            checkFaces(chart, other);
+            other = compare(comparison);
         }
         review.m7 = std::move(displayed);
         if (ct) {
@@ -565,6 +584,17 @@ vcr::tifxyz::Surface fitSurface(
             meta.extra["method"] = request.assisted ? "four-corner-assisted-v1" : "four-corner-edits-v1";
     }
     if (!four) meta.extra["corner_fit"]["guide_grid"] = {nr, nc};
+    if (joint) {
+        meta.extra["method"] = "guide-patch-joint-v1";
+        meta.extra["corner_fit"]["guide_fit"] = "joint";
+    }
+    if (options.compareGuides) {
+        auto& fit = meta.extra["corner_fit"];
+        fit["guide_fit"] = joint ? "joint" : "global";
+        fit["mean_guide_disagreement"] = totalDifference / (h * w);
+        fit["max_guide_disagreement"] = maxDifference;
+        fit["guide_disagreement_cell"] = {peak / w, peak % w};
+    }
     if (options.pathConsensus)
         meta.extra["method"] = four ? "four-corner-path-v1" : "nine-guide-path-v1";
     if (options.pathConsensus || options.comparePaths)

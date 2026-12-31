@@ -14,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vc::snap::section {
@@ -134,29 +135,33 @@ std::string contour(std::span<const float> xyz, int rows, int cols,
     return base64(bytes);
 }
 
-} // namespace
-
-nlohmann::json renderGuidePatch(const Volume& ct, int rows, int cols, std::span<const float> xyz,
-                                std::span<const Knot> selected)
+nlohmann::json renderViews(const Volume& ct, int rows, int cols, std::span<const GuideView> views,
+                           std::span<const Knot> selected)
 {
     checkVolume(ct, true);
     for (const auto dim : ct.meta.shape)
         if (dim < 1 || dim > (1 << 24))
             throw std::out_of_range("CT extent exceeds exact float32 voxel centers");
     auto axis = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
-    if (!axis(rows) || !axis(cols) || xyz.size() != 3 * std::size_t(rows) * cols ||
-        selected.empty())
+    if (!axis(rows) || !axis(cols) || views.empty() || views.size() > 4 || selected.empty())
         throw std::invalid_argument("invalid guide patch or section count");
-    for (std::size_t i = 0; i < xyz.size(); ++i)
-        if (!(xyz[i] >= 0 && xyz[i] <= ct.meta.shape[2 - i % 3] - 1))
-            throw std::out_of_range("CT vertex outside the native scan");
+    std::set<std::string> names;
+    for (const auto& [name, xyz] : views) {
+        if (name.empty() || !names.insert(name).second || xyz.size() != 3 * std::size_t(rows) * cols)
+            throw std::invalid_argument("invalid guide patch view");
+        for (std::size_t i = 0; i < xyz.size(); ++i)
+            if (!(xyz[i] >= 0 && xyz[i] <= ct.meta.shape[2 - i % 3] - 1))
+                throw std::out_of_range("CT vertex outside the native scan");
+    }
 
     validateGuideSites(rows, cols, selected);
     std::vector<XYZ> origins;
     XYZ shift{1 << 24, 1 << 24, 1 << 24};
-    auto vertex = [&](Knot q) { return xyz.data() + 3 * (q[0] * cols + q[1]); };
+    auto vertex = [&](const GuideView& view, Knot q) {
+        return view.xyz.data() + 3 * (q[0] * cols + q[1]);
+    };
     for (const auto& q : selected) {
-        const auto* p = vertex(q);
+        const auto* p = vertex(views.front(), q);
         XYZ origin{};
         for (int d = 0; d < 3; ++d) {
             origin[d] = static_cast<int>(std::lround(p[d])) - (d == 2 ? 0 : half);
@@ -168,17 +173,24 @@ nlohmann::json renderGuidePatch(const Volume& ct, int rows, int cols, std::span<
     vcr::grid::Request request;
     request.levels = {vcr::zarr::gridLevel(ct)};
     request.reportInside = true;
-    const auto face = flatten(ct, rows, cols, xyz, request);
+    std::vector<std::vector<float>> faces;
+    for (const auto& view : views) faces.push_back(flatten(ct, rows, cols, view.xyz, request));
     Window window;
     if (ct.meta.type.itemsize == 2) {
-        const auto [low, high] = std::minmax_element(face.begin(), face.end());
-        if (*high - *low >= 1.f / sampleRange(ct)) window = ctWindow(face);
+        // Every image in the packet shares a single contrast transform.
+        std::vector<float> joined;
+        joined.reserve(faces.size() * faces.front().size());
+        for (const auto& face : faces) joined.insert(joined.end(), face.begin(), face.end());
+        const auto [low, high] = std::minmax_element(joined.begin(), joined.end());
+        if (*high - *low >= 1.f / sampleRange(ct)) window = ctWindow(joined);
     }
     const double scale = sampleRange(ct);
     nlohmann::json result = {{"format", "wide-ct-v1"}, {"id", "Guide patch"}, {"synthetic", false},
         {"shape", {rows, cols}}, {"center", 0}, {"window", {scale * window.lo, scale * window.hi}}};
-    result["methods"].push_back({{"name", "Global"},
-        {"face", png(displayBytes(face, window), 2 * cols - 1, 2 * rows - 1)}});
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        result["methods"].push_back({{"name", views[i].name},
+            {"face", png(displayBytes(faces[i], window), 2 * cols - 1, 2 * rows - 1)}});
+    }
 
     request.order = 0;
     for (std::size_t i = 0; i < origins.size(); ++i) {
@@ -200,15 +212,27 @@ nlohmann::json renderGuidePatch(const Volume& ct, int rows, int cols, std::span<
             std::copy_n(gray.data() + j * w, w, padded.data() + (valid[1] + j) * side + valid[0]);
 
         const auto q = selected[i];
-        const auto* p = vertex(q);
-        const std::array<double, 3> marker{double(p[0]) - shift[0], double(p[1]) - shift[1],
-                                            double(p[2]) - shift[2]};
-        result["sections"].push_back({{"row", q[0]}, {"col", q[1]}, {"valid", valid},
+        nlohmann::json site = {{"row", q[0]}, {"col", q[1]}, {"valid", valid},
             {"x", x - shift[0]}, {"y", y - shift[1]}, {"z", z - shift[2]},
-            {"xyz", {marker}}, {"xy", png(padded, side, side)},
-            {"contours", {contour(xyz, rows, cols, origins[i], valid)}}});
+            {"xy", png(padded, side, side)}};
+        for (const auto& view : views) {
+            const auto* p = vertex(view, q);
+            site["xyz"].push_back({double(p[0]) - shift[0], double(p[1]) - shift[1],
+                                    double(p[2]) - shift[2]});
+            site["contours"].push_back(contour(view.xyz, rows, cols, origins[i], valid));
+        }
+        result["sections"].push_back(std::move(site));
     }
     return result;
+}
+
+} // namespace
+
+nlohmann::json renderGuidePatch(const Volume& ct, int rows, int cols, std::span<const float> xyz,
+                                std::span<const Knot> selected)
+{
+    const std::array views{GuideView{"Global", xyz}};
+    return renderViews(ct, rows, cols, views, selected);
 }
 
 void validateGuideSites(int rows, int cols, std::span<const Knot> sites)
@@ -222,12 +246,12 @@ void validateGuideSites(int rows, int cols, std::span<const Knot> sites)
             throw std::invalid_argument("sections require distinct interior vertices");
 }
 
-nlohmann::json reviewGuidePatch(const Volume& ct, int rows, int cols, std::span<const float> xyz,
+nlohmann::json reviewGuidePatch(const Volume& ct, int rows, int cols, std::span<const GuideView> views,
                                 std::span<const Knot> selected, std::span<const float> offsets,
-                                const Knot& weak)
+                                const Knot& weak, int disagreement)
 {
     if (!selected.empty()) {
-        auto packet = renderGuidePatch(ct, rows, cols, xyz, selected);
+        auto packet = renderViews(ct, rows, cols, views, selected);
         for (auto& site : packet["sections"]) site["label"] = "Selected";
         return packet;
     }
@@ -275,7 +299,14 @@ nlohmann::json reviewGuidePatch(const Volume& ct, int rows, int cols, std::span<
     }
     if (excursion > 0) add(far, "Largest interior offset");
     if (steepness > 0) add(steep, "Largest step at an interior vertex");
-    auto packet = renderGuidePatch(ct, rows, cols, xyz, sites);
+    // Disagreement may occur at an edge. Show its nearest interior knot so
+    // both contours have a common physical slice close to the discrepancy.
+    if (disagreement >= rows * cols || disagreement < -1)
+        throw std::invalid_argument("invalid comparison landmark");
+    if (disagreement >= 0)
+        add({std::clamp(disagreement / cols, 1, rows - 2),
+             std::clamp(disagreement % cols, 1, cols - 2)}, "Near peak disagreement");
+    auto packet = renderViews(ct, rows, cols, views, sites);
     for (std::size_t i = 0; i < labels.size(); ++i)
         packet["sections"][i]["label"] = labels[i];
     return packet;

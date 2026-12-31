@@ -275,6 +275,48 @@ to the flattened view and each section in a packet. Two packets from a
 16-bit scan can have different display windows. The XYZ readout uses a
 translated frame local to the packet.
 
+### Compare the Global and Joint fits
+
+Use `--guide-fit joint` to save a path-based estimate. The default,
+`--guide-fit global`, uses the continuous phase estimate. The optional
+`--compare-guides` switch renders both on the same physical CT sections.
+Only the chosen estimate becomes `proposal.tifxyz`. To save the other one,
+select it explicitly and use a new directory.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --points points.json --guide-shape 3 4 \
+  --ids 41 13 77 19 5 24 36 83 18 32 91 17 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr \
+  --ct /path/to/registered-ct.zarr --review compare-grid --sections \
+  --guide-fit joint --compare-guides
+```
+
+Open `compare-grid/ct.json` in the guide patch inspector. The first
+estimate is the saved proposal. **Pair** shows matching grid locations.
+**Wipe** lets you drag a divider across the images. The two grids can
+sample different physical layers. On the shared XY plane cyan marks A,
+orange marks B and yellow marks pixels touched by both. Hide a contour
+to check the underlying slice. Switching view order in the browser keeps
+the original plane fixed.
+
+The command reports mean and maximum Euclidean distance between the two
+float32 XYZ estimates and the grid location of the maximum. If the two
+surfaces differ and no custom positions are given, an automatic section
+covers the nearest interior knot to that maximum. Large disagreement is
+a reason to inspect the site. Either surface can be right, and both can
+also follow the same wrong winding.
+
+Joint propagates depth from each cell's four guides through the local M7
+profiles. It combines those readings and measures slopes at the proposed
+depth. Where the guide paths disagree, three further updates reduce the
+weight of the proposed depth. Each update solves over the entire patch
+with every guide fixed. The resulting tifxyz method is
+`guide-patch-joint-v1`. Use these options only with `--guide-shape`.
+The earlier `--path-consensus` and `--compare-paths` modes have different
+estimators and grid requirements.
+
 ## Review the proposal
 
 ### Save the surface and inspect the same fit offline
@@ -750,6 +792,20 @@ The native command fitted all six regions. All 486 saved guides were exact.
 Across 2,465,286 vertices, the largest XYZ distance to the continuous
 Python prediction was 0.00183 voxel. That comparison checks implementation
 agreement. The 24,864 original non-guide knots supply the accuracy table.
+
+### Development of the Joint estimate
+
+On these same six regions, the Joint implementation in Python gave a
+mean distance of 1.660 voxels with 2,392 distances above four voxels and
+517 above ten. It improved four of six regional means relative to Global.
+PHerc0343 contributed 501 of the 517 large distances. The worst distance
+anywhere was 43.11 voxels. All guides stayed fixed and both local face
+tests passed. The native offset solver agreed with the Python offsets
+to 0.00001 voxel on the PHerc0306B and PHerc0343 profile arrays.
+
+These numbers come from a search over 24 path variations after the six
+regions had already been scored. Use them as development evidence only.
+Inspect both estimates in CT when the choice affects a reconstruction.
 
 ## Experimental path consensus
 
