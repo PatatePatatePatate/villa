@@ -45,6 +45,8 @@ int samples(double a, double b, std::optional<int> requested)
 struct Chart {
     int rows, cols;
     std::vector<float> xyz, normals;
+    int guideRows = 2, guideCols = 2;
+    bool wide = false;
 };
 
 Chart scaffold(const CornerCoordinates& corners, const CornerOptions& options)
@@ -114,25 +116,22 @@ Chart scaffold(const GuideCoordinates& guides, const CornerOptions& options)
                 throw std::invalid_argument("guide grid has excessive shear");
         }
     }
-    Chart chart{side, side, std::vector<float>(3 * side * side), std::vector<float>(3 * side * side)};
+    Chart chart{side, side, std::vector<float>(3 * side * side), std::vector<float>(3 * side * side), 3, 3};
     sampleGuideGrid(guides, chart.xyz, chart.normals);
     return chart;
 }
 
-void checkVolume(const vcr::zarr::OpenedArray& volume, bool ct)
+Chart guidePatch(std::span<const std::array<double, 3>> guides, int nr, int nc,
+                 const CornerOptions& options)
 {
-    if (!volume.array || volume.meta.shape.size() != 3 || volume.meta.type.kind != 'u' ||
-        (volume.meta.type.itemsize != 1 && (!ct || volume.meta.type.itemsize != 2)) ||
-        volume.placement.scale != std::array<double, 3>{1, 1, 1} ||
-        volume.placement.offset != std::array<double, 3>{0, 0, 0}) {
-        throw std::invalid_argument(ct ? "expected uint8 or uint16 ZYX CT registered at level zero"
-                                       : "expected uint8 ZYX M7 registered at level zero");
-    }
-    const auto& spec = volume.array->spec();
-    if (volume.meta.chunks.size() != 3 || volume.meta.chunks != spec.chunks || volume.meta.shape != spec.shape ||
-        spec.itemsize != volume.meta.type.itemsize ||
-        std::any_of(spec.chunks.begin(), spec.chunks.end(), [](auto c) { return c <= 0; }))
-        throw std::invalid_argument("sample grid does not match the stored array");
+    if (nr < 2 || nr > 9 || nc < 2 || nc > 9 || guides.size() != std::size_t(nr * nc))
+        throw std::invalid_argument("specify a complete grid of 2 to 9 guides on each axis");
+    const int h = 80 * (nr - 1) + 1, w = 80 * (nc - 1) + 1;
+    if (options.rows.value_or(h) != h || options.cols.value_or(w) != w)
+        throw std::invalid_argument("guide patch dimensions must agree with 80 intervals per guide spacing");
+    Chart chart{h, w, std::vector<float>(3 * h * w), std::vector<float>(3 * h * w), nr, nc, true};
+    sampleGuidePatch(nr, nc, guides, chart.xyz, chart.normals);
+    return chart;
 }
 
 // Zarr legitimately represents an absent chunk by fill. For a local subset
@@ -180,6 +179,44 @@ std::vector<float> profiles(const Chart& chart, const vcr::zarr::OpenedArray& vo
     const vcr::grid::Points grid{chart.xyz.data(), chart.normals.data(), chart.cols, chart.rows};
     return section::checkedSamples(vcr::grid::sample(grid, request), volume, channel,
                                    chart.rows * chart.cols, layers);
+}
+
+// A curved patch can cross a long diagonal of a volume. Checking the whole
+// cuboid would demand chunks far away from any sampled point. Bound the
+// checked footprint and vc_reader scratch by a local 20 x 20 tile. Retain
+// the common chart normals across these boundaries.
+std::vector<float> sampleM7(const Chart& chart, const vcr::zarr::OpenedArray& m7, bool allowSparse)
+{
+    if (!chart.wide) {
+        checkSupport(chart, m7, allowSparse, "M7");
+        return profiles(chart, m7, "M7");
+    }
+
+    constexpr int stride = 20;
+    std::vector<float> stack(chart.rows * chart.cols * layers);
+    Chart tile{};
+    for (int r = 0; r < chart.rows; r += stride) {
+        tile.rows = std::min(stride, chart.rows - r);
+        for (int c = 0; c < chart.cols; c += stride) {
+            tile.cols = std::min(stride, chart.cols - c);
+            tile.xyz.resize(3 * tile.rows * tile.cols);
+            tile.normals.resize(tile.xyz.size());
+            for (int i = 0; i < tile.rows; ++i) {
+                const int src = 3 * ((r + i) * chart.cols + c);
+                const int dest = 3 * i * tile.cols;
+                std::copy_n(chart.xyz.data() + src, 3 * tile.cols, tile.xyz.data() + dest);
+                std::copy_n(chart.normals.data() + src, 3 * tile.cols, tile.normals.data() + dest);
+            }
+            checkSupport(tile, m7, allowSparse, "M7");
+            const auto part = profiles(tile, m7, "M7");
+            for (int i = 0; i < tile.rows; ++i) {
+                const int src = layers * i * tile.cols;
+                const int dest = layers * ((r + i) * chart.cols + c);
+                std::copy_n(part.data() + src, layers * tile.cols, stack.data() + dest);
+            }
+        }
+    }
+    return stack;
 }
 
 // Test the two triangles on each diagonal against the corresponding
@@ -313,18 +350,18 @@ CornerVolume openCornerVolume(
 
 namespace {
 
-template <std::size_t N>
 vcr::tifxyz::Surface fitSurface(
-    const std::array<std::array<double, 3>, N>& anchors, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
+    std::span<const std::array<double, 3>> anchors, const Chart& chart,
+    const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
     if (options.sections && (!ct || !inspection))
         throw std::invalid_argument("CT sections require a review and a registered CT volume");
     if (options.editable && ct == &m7) throw std::invalid_argument("CT must be distinct from M7");
     if (ct && !inspection) throw std::invalid_argument("CT is only used for profile inspection");
-    checkVolume(m7, false);
+    section::checkVolume(m7, false);
     if (ct) {
-        checkVolume(*ct, true);
+        section::checkVolume(*ct, true);
         if (ct->meta.shape != m7.meta.shape)
             throw std::invalid_argument("CT and M7 level-zero shapes must match");
     }
@@ -332,10 +369,11 @@ vcr::tifxyz::Surface fitSurface(
     if (options.allowSparse && spec.fill != std::vector<std::uint8_t>{0})
         throw std::invalid_argument("sparse M7 must use zero as its missing-chunk fill");
     if (options.volumeUuid.empty()) throw std::invalid_argument("missing volume ID");
-    static_assert(N == 4 || N == 9);
-    const auto chart = scaffold(anchors, options);
+    const bool four = !chart.wide && anchors.size() == 4;
+    if (chart.wide && (options.pathConsensus || options.comparePaths || options.editable || inspection || ct))
+        throw std::invalid_argument("a guide patch requires a global phase fit without a profile review");
     const int h = chart.rows, w = chart.cols;
-    if (options.editable && (N != 4 || h != 81 || w != 81 || options.pathConsensus ||
+    if (options.editable && (!four || h != 81 || w != 81 || options.pathConsensus ||
                              options.comparePaths || !ct || !inspection))
         throw std::invalid_argument("editing requires a four-corner 81 x 81 phase review with CT");
     if (options.assisted && !options.editable)
@@ -348,16 +386,16 @@ vcr::tifxyz::Surface fitSurface(
         throw std::invalid_argument("path comparison requires a review");
     if (options.pathConsensus || options.comparePaths) {
         // A 161 x 161 four-corner chart must not acquire five extra pins.
-        constexpr int size = N == 4 ? 81 : 161;
+        const int size = four ? 81 : 161;
         if (h != size || w != size)
-            throw std::invalid_argument(N == 4 ? "path fitting requires --rows 81 --cols 81 for four points"
+            throw std::invalid_argument(four ? "path fitting requires --rows 81 --cols 81 for four points"
                                                : "path fitting requires a 161 x 161 nine-guide chart");
     }
-    checkSupport(chart, m7, options.allowSparse, "M7");
-    const auto stack = profiles(chart, m7, "M7");
+    const auto stack = sampleM7(chart, m7, options.allowSparse);
     const auto solve = [&](bool paths) {
         if (paths) return fitPathPhase(h, w, stack);
-        return N == 4 ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
+        if (chart.wide) return fitWidePhase(h, w, stack);
+        return four ? fitCornerPhase(h, w, stack) : fitGuidePhase(h, w, stack);
     };
     const auto original = solve(options.pathConsensus);
     const auto request = options.corrections ? edit::read(*options.corrections) : edit::Request{options.assisted, {}};
@@ -388,10 +426,10 @@ vcr::tifxyz::Surface fitSurface(
         if (i >= w) maxStep = std::max(maxStep, std::abs(dz - offsets[i - w]));
         for (int a = 0; a < 3; ++a) xyz[3*i+a] += dz * chart.normals[3*i+a];
     }
-    constexpr int side = N == 4 ? 2 : 3;
-    for (int j = 0; j < side * side; ++j) {
-        const int row = (j / side) * (h - 1) / (side - 1);
-        const int col = (j % side) * (w - 1) / (side - 1);
+    const int nr = chart.guideRows, nc = chart.guideCols;
+    for (int j = 0; j < nr * nc; ++j) {
+        const int row = (j / nc) * (h - 1) / (nr - 1);
+        const int col = (j % nc) * (w - 1) / (nc - 1);
         for (int a = 0; a < 3; ++a)
             if (xyz[3 * (row * w + col) + a] != static_cast<float>(anchors[j][a]))
                 throw std::runtime_error("a locked guide moved");
@@ -477,7 +515,7 @@ vcr::tifxyz::Surface fitSurface(
                 auto& packet = review.sections;
                 packet = section::render(*ct, box, window, view, xyz, other);
                 packet["flags"] = flags;
-                packet["guide_grid"] = side;
+                packet["guide_grid"] = nr;
                 if (options.comparePaths) {
                     packet["path_disagreement_cell"] = {peak / w, peak % w};
                     packet["max_path_disagreement"] = maxDifference;
@@ -493,7 +531,8 @@ vcr::tifxyz::Surface fitSurface(
     meta.scale = {1.0 / pitch, 1.0 / pitch};
     meta.extra = {
         {"volume_uuid", options.volumeUuid}, {"scale_factor", 1},
-        {"review_status", "unreviewed"}, {"method", N == 4 ? "four_corner_phase" : "nine-guide-phase-v1"},
+        {"review_status", "unreviewed"}, {"method", four ? "four_corner_phase" :
+            (chart.wide ? "guide-patch-phase-v1" : "nine-guide-phase-v1")},
         {"corner_fit", {{"rows", h}, {"cols", w}, {"flags", flags}, {"allow_sparse", options.allowSparse},
             {"m7_support", support}, {"min_face_cosine", cosine},
             {"review_priority", diagnostics.priority}, {"weak_support_cell", diagnostics.weakCell},
@@ -507,9 +546,9 @@ vcr::tifxyz::Surface fitSurface(
         if (edited)
             meta.extra["method"] = request.assisted ? "four-corner-assisted-v1" : "four-corner-edits-v1";
     }
-    if constexpr (N == 9) meta.extra["corner_fit"]["guide_grid"] = {3, 3};
+    if (!four) meta.extra["corner_fit"]["guide_grid"] = {nr, nc};
     if (options.pathConsensus)
-        meta.extra["method"] = N == 4 ? "four-corner-path-v1" : "nine-guide-path-v1";
+        meta.extra["method"] = four ? "four-corner-path-v1" : "nine-guide-path-v1";
     if (options.pathConsensus || options.comparePaths)
         meta.extra["corner_fit"]["fit_method"] = options.pathConsensus ? "path" : "phase";
     if (options.comparePaths) {
@@ -527,14 +566,22 @@ vcr::tifxyz::Surface surfaceFromCorners(
     const CornerCoordinates& corners, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
-    return fitSurface(corners, m7, options, inspection, ct);
+    return fitSurface(corners, scaffold(corners, options), m7, options, inspection, ct);
 }
 
 vcr::tifxyz::Surface surfaceFromGuides(
     const GuideCoordinates& guides, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection, const vcr::zarr::OpenedArray* ct)
 {
-    return fitSurface(guides, m7, options, inspection, ct);
+    return fitSurface(guides, scaffold(guides, options), m7, options, inspection, ct);
+}
+
+vcr::tifxyz::Surface surfaceFromGuidePatch(
+    std::span<const std::array<double, 3>> guides, int guideRows, int guideCols,
+    const vcr::zarr::OpenedArray& m7, const CornerOptions& options)
+{
+    const auto chart = guidePatch(guides, guideRows, guideCols, options);
+    return fitSurface(guides, chart, m7, options, nullptr, nullptr);
 }
 
 } // namespace vc::snap

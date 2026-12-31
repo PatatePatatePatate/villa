@@ -369,6 +369,26 @@ TEST_CASE("Nine guides fit one unreviewed patch with locked center and middle ed
     const auto& meta = out.metadata().extra;
     CHECK(meta.at("review_status") == "unreviewed");
     CHECK(meta.at("method") == "nine-guide-phase-v1");
+    const auto full = surfaceFromGuidePatch(guides, 3, 3, *m7.array, options);
+    CHECK(full.xyz() == out.xyz());
+    CHECK(full.metadata().extra.at("method") == "guide-patch-phase-v1");
+    const std::span<const std::array<double, 3>> firstRows(guides.data(), 6);
+    const auto strip = surfaceFromGuidePatch(firstRows, 2, 3, *m7.array, options);
+    CHECK(strip.rows() == 81);
+    CHECK(strip.cols() == 161);
+    const auto& attrs = strip.metadata().extra.at("corner_fit");
+    CHECK(attrs.at("guide_grid").at(0) == 2);
+    CHECK(attrs.at("guide_grid").at(1) == 3);
+    CHECK(attrs.at("m7_support") == 1.0);
+    CHECK(strip.metadata().extra.at("review_status") == "unreviewed");
+    CHECK(std::equal(strip.xyz().begin(), strip.xyz().end(), out.xyz().begin()));
+    CHECK_THROWS_AS((void)surfaceFromGuidePatch(firstRows, 3, 3, *m7.array, options), std::invalid_argument);
+    auto invalid = options;
+    invalid.rows = 161;
+    CHECK_THROWS_AS((void)surfaceFromGuidePatch(firstRows, 2, 3, *m7.array, invalid), std::invalid_argument);
+    invalid = options;
+    invalid.pathConsensus = true;
+    CHECK_THROWS_AS((void)surfaceFromGuidePatch(firstRows, 2, 3, *m7.array, invalid), std::invalid_argument);
     const auto& grid = meta.at("corner_fit").at("guide_grid");
     CHECK(grid.at(0) == 3);
     CHECK(grid.at(1) == 3);
@@ -414,4 +434,43 @@ TEST_CASE("Nine guides fit one unreviewed patch with locked center and middle ed
     guides[1][0] += 80;
     guides[4][1] = -1;
     CHECK_THROWS_AS((void)surfaceFromGuides(guides, *m7.array, options), std::invalid_argument);
+}
+
+TEST_CASE("A rectangular guide chart preserves the affine frame and rejects ambiguous inputs")
+{
+    const int h = 161, w = 241;
+    std::array<std::array<double, 3>, 12> p{};
+    for (int i = 0; i < 12; ++i)
+        p[i] = {128. + 160 * (i % 4), 6. + 144 * (i / 4), 80. + 8 * (i % 4) + 3 * (i / 4)};
+    std::vector<float> xyz(3 * h * w), n(xyz.size());
+    sampleGuidePatch(3, 4, p, xyz, n);
+    for (int i = 0; i < 12; ++i) {
+        const int start = 3 * ((i / 4) * 80 * w + (i % 4) * 80);
+        for (int a = 0; a < 3; ++a) CHECK(xyz[start+a] == float(p[i][a]));
+    }
+    const int at = 3 * (47 * w + 160);
+    CHECK(xyz[at] == 448.f);
+    CHECK(xyz[at+1] == doctest::Approx(90.6));
+    CHECK(xyz[at+2] == doctest::Approx(97.7625));
+    CHECK(n[at] < 0.f);
+    CHECK(n[at+1] < 0.f);
+    CHECK(n[at+2] > .99f);
+    CHECK_THROWS_AS(sampleGuidePatch(1, 12, p, xyz, n), std::invalid_argument);
+    CHECK_THROWS_AS(sampleGuidePatch(3, 4, p, xyz, xyz), std::invalid_argument);
+    CHECK_THROWS_AS(sampleGuidePatch(2, 6, p, xyz, n), std::invalid_argument);
+    std::swap(p[5], p[6]);
+    CHECK_THROWS_AS(sampleGuidePatch(3, 4, p, xyz, n), std::invalid_argument);
+}
+
+TEST_CASE("Support diagnostics see low support between guide columns across a large chart")
+{
+    const int h = 161, w = 641;
+    std::vector<double> support(h*w, 1.);
+    const std::array<int, 2> center{80, 320}, weak{96, 568};
+    CHECK(weakCornerCell(h, w, support) == center);
+    for (int i = -5; i <= 5; ++i)
+        for (int j = -5; j <= 5; ++j)
+            support[(weak[0]+i)*w + weak[1]+j] = 0.;
+    CHECK(weakCornerCell(h, w, support) == weak);
+    CHECK_THROWS_AS(weakCornerCell(182, 641, support), std::invalid_argument);
 }

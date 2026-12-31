@@ -5,6 +5,7 @@
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -65,20 +66,21 @@ void requireGlobalFrame(const Json& source)
     }
 }
 
-template<std::size_t N>
-std::array<geometry::Point, N> loadPoints(
-    const std::filesystem::path& input, const std::array<std::string, N>& ids,
+} // namespace
+
+std::vector<geometry::Point> loadPatchPoints(
+    const std::filesystem::path& input, std::span<const std::string> ids,
     const std::string& volumeUuid, std::optional<double> sourceScale)
 {
-    static_assert(N == 4 || N == 9);
+    if (ids.size() < 4 || ids.size() > 81)
+        throw std::invalid_argument("specify 4 to 81 ordered guide IDs");
     const bool scoped = ids.front().contains('/');
-    std::array<std::uint64_t, N> collections{};
-    std::array<geometry::PointId, N> points{};
+    std::vector<std::uint64_t> collections(ids.size());
+    std::vector<geometry::PointId> points(ids.size());
     for (std::size_t i = 0; i < ids.size(); ++i) {
         std::string_view id = ids[i];
         if (id.contains('/') != scoped)
-            throw std::invalid_argument(N == 4 ? "use four point IDs or four collection/point pairs"
-                                               : "use nine point IDs or nine collection/point pairs");
+            throw std::invalid_argument("use point IDs or collection/point pairs consistently");
         if (scoped) {
             const auto slash = id.find('/');
             collections[i] = collectionId(id.substr(0, slash));
@@ -95,8 +97,8 @@ std::array<geometry::Point, N> loadPoints(
 
     std::set<std::uint64_t> collectionIds;
     std::set<geometry::PointId> bareIds;
-    std::array<geometry::Point, N> result{};
-    std::array<bool, N> found{};
+    std::vector<geometry::Point> result(ids.size());
+    std::vector<bool> found(ids.size());
     for (const auto& [key, collection] : doc.at("collections").items()) {
         const auto cid = collectionId(key);
         if (!collectionIds.insert(cid).second)
@@ -140,9 +142,20 @@ std::array<geometry::Point, N> loadPoints(
     for (std::size_t i = 0; i < ids.size(); ++i) {
         if (!found[i]) throw std::invalid_argument("unknown point: " + ids[i]);
         if (!distinct.insert(result[i]).second)
-            throw std::invalid_argument(N == 4 ? "choose four distinct corner positions"
-                                               : "choose nine distinct guide positions");
+            throw std::invalid_argument("choose distinct guide positions");
     }
+    return result;
+}
+
+namespace {
+template<std::size_t N>
+std::array<geometry::Point, N> loadPoints(
+    const std::filesystem::path& input, const std::array<std::string, N>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale)
+{
+    const auto points = loadPatchPoints(input, ids, volumeUuid, sourceScale);
+    std::array<geometry::Point, N> result;
+    std::copy(points.begin(), points.end(), result.begin());
     return result;
 }
 } // namespace

@@ -1,9 +1,10 @@
-# Follow a sheet from four or nine VC3D points
+# Follow a sheet from VC3D points
 
-`vc_surface_from_corners` proposes a small, **unreviewed** tifxyz surface.
+`vc_surface_from_corners` proposes an **unreviewed** tifxyz surface.
 It uses four ordered points on one layer and the local M7 surface prediction.
 The optional [nine-point mode](#fit-a-wider-area-from-a-three-by-three-grid)
-covers four adjoining regions in a single fit.
+covers four adjoining regions in a single fit. A [rectangular guide grid](#fit-a-rectangular-patch-from-a-larger-grid)
+can cover up to 64 regions.
 It does not train a model, read ink, or modify an existing surface. Use it where
 you can identify the same sheet at the four corners and inspect the interior
 against CT. An incorrect sheet can have excellent prediction support.
@@ -14,7 +15,7 @@ Start in `volume-cartographer` in a Villa checkout with its sibling
 `vc_reader` and `vc_object_store` directories. The command uses the CPU.
 Once M7 is available, no GPU or model weights are needed.
 
-For the command and its six test targets alone, use the smaller build.
+For the command and its eight test targets alone, use the smaller build.
 It does not build the Qt desktop. Use CMake 3.28 or newer, a C++23
 compiler, Ninja, OpenCV core, Boost program_options, OpenSSL, SQLite
 3.37 or newer and the [native reader](../../vc_reader/README.md)
@@ -37,8 +38,9 @@ the following targets.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DVC_BUILD_APPS=ON -DVC_TESTING=ON
 cmake --build build --target vc_surface_from_corners \
-  test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted
-ctest --test-dir build -R '^test_corner_(phase|points|surface|sections|depths|assisted)$' --output-on-failure
+  test_corner_phase test_corner_points test_corner_surface test_corner_sections test_corner_depths test_corner_assisted \
+  test_pinned_grid test_wide_phase
+ctest --test-dir build -R '^(test_corner_(phase|points|surface|sections|depths|assisted)|test_pinned_grid|test_wide_phase)$' --output-on-failure
 build/bin/vc_surface_from_corners --help
 ```
 
@@ -180,6 +182,46 @@ differences determine its normals. A single phase fit through all nine pins
 uses bending weight 4.5 and final ridge weight 0.0005. The end result
 has the same vertex format as the four-corner mode. Its metadata records
 `method` as `nine-guide-phase-v1` and `corner_fit.guide_grid` as `[3,3]`.
+
+## Fit a rectangular patch from a larger grid
+
+Use `--guide-shape ROWS COLS` for two to nine guides per axis on a single
+sheet. For example, twelve guides in three rows of four span six cells.
+Put the IDs in row order, starting at the same end of each row. Walk
+through adjacent CT sections between guides before fitting. A guide on a
+neighboring winding can pull a substantial part of the fit onto it.
+
+```sh
+build/bin/vc_surface_from_corners \
+  --points points.json --guide-shape 3 4 \
+  --ids 41 13 77 19 5 24 36 83 18 32 91 17 \
+  --volume-uuid 20250728152254 --source-scale 1 \
+  --m7 /path/to/level-zero-prediction.zarr --output sheet.tifxyz
+```
+
+Each gap takes 80 steps, so the example creates a **161 × 241** surface.
+For 9 × 9 guides the output has 641 × 641 vertices. Keep the same pitch
+and shear limits as in the nine-point example. Omit `--rows` and `--cols`
+unless specifying these exact output dimensions. Use `--dry-run` in place
+of `--output` for checks without a write. Open the saved candidate in
+VC3D and inspect the whole region against CT before accepting any area.
+The larger grid uses its own fit even with four or nine IDs. It cannot
+be combined with `--guide-grid`, `--review`, `--editable`,
+`--path-consensus` or `--compare-paths`.
+
+A tensor product of natural splines supplies the initial XYZ and normals.
+The solver processes local observations in overlapping strips and solves
+one constrained field over the entire patch at each iteration. It pins
+every guide, limits normal displacements to 42 voxels, and checks triangle
+orientation with both diagonals after rounding to float32. These tests
+cannot detect every sheet switch or distant self-intersection. Metadata
+records `guide-patch-phase-v1` and the guide grid dimensions. Keep both
+the input points and the output with the scan.
+
+A large fit can take a minute or more on a CPU. Peak memory depends on
+the chunk layout. A 9 × 9 example used about 550 MiB with a 64 MiB
+chunk cache on an Apple M2. Reducing `--cache-mib` only affects decoded
+chunk reuse. The profile samples and solver have separate working memory.
 
 ## Review the proposal
 
@@ -625,6 +667,37 @@ The table uses unrounded Python proposals. On the same sites the native
 command kept all 288 guides fixed and every one of the 829,472 output
 positions lay within 0.0015 voxel of the Python fit. Review the sheet
 in CT even when the joins look smooth.
+
+## Large-grid results
+
+We evaluated one contiguous 64-cell region on each of PHerc0139, PHerc0211,
+PHerc0306B, PHerc0343, PHerc0814 and PHerc0841. All fits used the 81
+reference guides. We measured the distance from each of the other 4,144
+original knots per region to the nearest proposed triangle. Both the
+endpoint and the sampling density differ from the nine-point comparison.
+The sample overlaps earlier experiments. Treat it as a feasibility check.
+
+| Method | Mean, voxels | Above 4 | Above 10 | Reversed faces on each triangulation |
+|---|---:|---:|---:|---:|
+| Natural splines alone | 5.834 | 11,446 | 4,268 | 0 / 0 |
+| Separate fits with averaged edges | 1.798 | 2,818 | 592 | 4,763 / 4,758 |
+| Separate fits with guarded boundary repair | 1.771 | 2,741 | 558 | 0 / 0 |
+| Sparse adaptation of Scrollphase | 1.842 | 2,791 | 558 | 0 / 0 |
+| Continuous guide patch | 1.829 | 2,732 | 643 | 0 / 0 |
+
+All five Python methods kept the guides fixed. The continuous fit avoided
+the reversed faces seen with simple averaging, but missed the target of
+10% lower mean error. It improved four regions and increased the overall
+mean by 1.75%. PHerc0343 accounted for 598 of its 643 distances above ten
+voxels. Guarded boundary repair had the best mean, and that advantage over
+the continuous fit disappeared when PHerc0343 was removed. Local triangle
+orientation alone is a poor test of whether a fit follows the intended
+sheet.
+
+The native command fitted all six regions. All 486 saved guides were exact.
+Across 2,465,286 vertices, the largest XYZ distance to the continuous
+Python prediction was 0.00183 voxel. That comparison checks implementation
+agreement. The 24,864 original non-guide knots supply the accuracy table.
 
 ## Experimental path consensus
 

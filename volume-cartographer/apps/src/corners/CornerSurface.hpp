@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -63,5 +64,12 @@ struct CornerInspection {
 [[nodiscard]] vcr::tifxyz::Surface surfaceFromGuides(
     const GuideCoordinates& guides, const vcr::zarr::OpenedArray& m7, const CornerOptions& options,
     CornerInspection* inspection = nullptr, const vcr::zarr::OpenedArray* ct = nullptr);
+
+// One natural cubic chart through a rectangular grid. Guide positions are
+// row-major and each consecutive pair spans 80 intervals in the output.
+// This entry point uses the global phase objective even for a 2 x 2 grid.
+[[nodiscard]] vcr::tifxyz::Surface surfaceFromGuidePatch(
+    std::span<const std::array<double, 3>> guides, int guideRows, int guideCols,
+    const vcr::zarr::OpenedArray& m7, const CornerOptions& options);
 
 } // namespace vc::snap

@@ -18,6 +18,12 @@ namespace vc::snap {
 // Throws std::invalid_argument on other sizes or invalid prediction scores.
 [[nodiscard]] std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> profiles);
 
+// One global phase fit with the nine-guide regularization and exact zero
+// offsets at all vertices whose row and column are multiples of 80. Each
+// axis independently accepts 81..641 samples in steps of 80. Same input
+// layout, range checks and row-major return format as fitCornerPhase.
+[[nodiscard]] std::vector<float> fitWidePhase(int rows, int cols, std::span<const float> profiles);
+
 // Optional path correction for an 81 x 81 or 161 x 161 grid. Uses the
 // fitCornerPhase profile layout and base settings for both sizes. All four
 // or nine vertices with row and column divisible by 80 stay at zero.

@@ -23,10 +23,16 @@ function(vc_add_corner_tests)
             INCLUDES "${src}"
             LIBS doctest::doctest)
     endforeach()
-    vc_add_test(NAME test_corner_phase
-        SOURCES "${tests}/test_corner_phase.cpp" "${src}/CornerPhase.cpp"
+    vc_add_test(NAME test_pinned_grid
+        SOURCES "${tests}/test_pinned_grid.cpp"
         INCLUDES "${src}"
         LIBS doctest::doctest opencv_core)
+    foreach(target test_corner_phase test_wide_phase)
+        vc_add_test(NAME ${target}
+            SOURCES "${tests}/${target}.cpp" "${src}/CornerPhase.cpp"
+            INCLUDES "${src}"
+            LIBS doctest::doctest opencv_core)
+    endforeach()
     foreach(target test_corner_surface test_corner_sections)
         vc_add_test(NAME ${target}
             SOURCES "${tests}/${target}.cpp" "${src}/CornerSurface.cpp" "${src}/CornerPhase.cpp" "${src}/CornerSections.cpp"

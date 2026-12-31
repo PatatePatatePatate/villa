@@ -17,14 +17,24 @@ struct CornerReview {
     std::array<int, 2> weakCell;
 };
 
-// Pick a low-support neighborhood away from the boundary. Visit only
-// seven positions per axis. In a tie prefer the center, then row-major order.
+inline bool validReviewSize(int rows, int cols)
+{
+    if (rows < 21 || cols < 21) return false;
+    if (rows <= 181 && cols <= 181) return true;
+    return rows <= 641 && cols <= 641 && (rows - 1) % 80 == 0 && (cols - 1) % 80 == 0;
+}
+
+// Pick a low-support neighborhood away from the boundary. Keep the original
+// seven positions per axis for small charts. On wider grids visit every
+// eighth vertex, including interior seams. Ties prefer the center, then
+// row-major order.
 inline std::array<int, 2> weakCornerCell(int rows, int cols, std::span<const double> support)
 {
-    if (rows < 21 || cols < 21 || rows > 181 || cols > 181 ||
-        support.size() != std::size_t(rows) * cols)
+    if (!validReviewSize(rows, cols) || support.size() != std::size_t(rows) * cols)
         throw std::invalid_argument("invalid corner support dimensions");
-    const auto position = [](int length, int i) {
+    const bool wide = rows > 181 || cols > 181;
+    const auto position = [wide](int length, int i) {
+        if (wide) return i * 8;
         if (i == 5) return length / 2;
         const int n = (length - 1) * i, q = n / 10;
         return q + (n % 10 > 5 || (n % 10 == 5 && q % 2));
@@ -32,10 +42,12 @@ inline std::array<int, 2> weakCornerCell(int rows, int cols, std::span<const dou
     double best = std::numeric_limits<double>::infinity();
     int bestDistance = std::numeric_limits<int>::max();
     std::array<int, 2> cell{};
-    for (int i = 2; i <= 8; ++i) {
+    const int lastRow = wide ? (rows - 1) / 8 - 2 : 8;
+    const int lastCol = wide ? (cols - 1) / 8 - 2 : 8;
+    for (int i = 2; i <= lastRow; ++i) {
         const int r = position(rows, i);
         const int r0 = std::max(r - 5, 0), r1 = std::min(r + 6, rows);
-        for (int j = 2; j <= 8; ++j) {
+        for (int j = 2; j <= lastCol; ++j) {
             const int c = position(cols, j);
             const int c0 = std::max(c - 5, 0), c1 = std::min(c + 6, cols);
             double sum = 0;
@@ -59,8 +71,7 @@ inline std::array<int, 2> weakCornerCell(int rows, int cols, std::span<const dou
 inline CornerReview cornerReview(int rows, int cols, std::span<const float> m7,
                                  std::span<const float> offsets)
 {
-    if (rows < 21 || cols < 21 || rows > 181 || cols > 181 ||
-        offsets.size() != std::size_t(rows) * cols || m7.size() != offsets.size() * 89)
+    if (!validReviewSize(rows, cols) || offsets.size() != std::size_t(rows) * cols || m7.size() != offsets.size() * 89)
         throw std::invalid_argument("invalid corner review dimensions");
     // The phase fit already validated the normalized M7 field.
     double sum = 0, largest = 0, rowSq = 0, colSq = 0;

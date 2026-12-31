@@ -1,4 +1,5 @@
 #include "CornerPhase.hpp"
+#include "PinnedGrid.hpp"
 
 #include <opencv2/core.hpp>
 
@@ -125,10 +126,13 @@ Signal analyticSignal(const cv::Mat1f& profiles, int rows, int cols)
     return s;
 }
 
-struct Edge {
+struct BandEdge {
     int a, b;
-    std::array<float, kDepth> shift, mass;
     float slope, confidence;
+};
+
+struct Edge : BandEdge {
+    std::array<float, kDepth> shift, mass;
 };
 
 std::vector<Edge> measureEdges(const Signal& s, int rows, int cols)
@@ -227,25 +231,8 @@ public:
             throw std::runtime_error("Singular corner constraint system");
     }
 
-    std::vector<float> solve(const std::vector<Edge>& edges, const std::vector<float>& target,
-                             const std::vector<float>& previous) const
+    std::vector<float> solve(const cv::Mat1d& rhs) const
     {
-        cv::Mat1d rhs(inverse_.size(), 0.);
-        for (const auto& e : edges) {
-            float shift = e.slope;
-            if (!previous.empty()) {
-                const float fitted = previous[e.b] - previous[e.a];
-                const float error = shift - fitted;
-                const float fraction = 0.065f + 0.935f * e.confidence / std::sqrt(1 + square(error / 0.4f));
-                shift = fitted + fraction * error;
-            }
-            rhs(e.a) -= shift;
-            rhs(e.b) += shift;
-        }
-        if (screen_ != 0)
-            for (int p = 0; p < rhs.rows * rhs.cols; ++p)
-                rhs(p) += static_cast<float>(screen_) * target[p];
-
         const auto base = apply(rhs);
         cv::Mat1d values(correction_.rows, 1);
         for (int i = 0; i < pinCount; ++i) values(i) = -base(pins_[i]);
@@ -267,6 +254,28 @@ public:
         return out;
     }
 };
+
+template<class E>
+cv::Mat1d phaseRhs(cv::Size size, const std::vector<E>& edges, const std::vector<float>& target,
+                   const std::vector<float>& previous, double screen)
+{
+    cv::Mat1d rhs(size, 0.);
+    for (const auto& e : edges) {
+        float shift = e.slope;
+        if (!previous.empty()) {
+            const float fitted = previous[e.b] - previous[e.a];
+            const float error = shift - fitted;
+            const float fraction = 0.065f + 0.935f * e.confidence / std::sqrt(1 + square(error / 0.4f));
+            shift = fitted + fraction * error;
+        }
+        rhs(e.a) -= shift;
+        rhs(e.b) += shift;
+    }
+    if (screen != 0)
+        for (int p = 0; p < rhs.rows * rhs.cols; ++p)
+            rhs(p) += static_cast<float>(screen) * target[p];
+    return rhs;
+}
 
 float bell(float delta, float width)
 {
@@ -425,11 +434,45 @@ void reconcilePaths(int n, const cv::Mat1f& input, std::vector<Edge>& edges, std
         const float delta = consensus(paths[p]) - h[p];
         step[p] = (0.7f - 0.4f * support) * delta / std::sqrt(1.f + square(0.1f * delta));
     }
-    const auto correction = PinnedFit<Side>(n, n, 1.5, 0.25).solve({}, step, {});
+    const auto rhs = phaseRhs<Edge>({n, n}, {}, step, {}, 0.25);
+    const auto correction = PinnedFit<Side>(n, n, 1.5, 0.25).solve(rhs);
     for (int p = 0; p < n * n; ++p) {
         if (!std::isfinite(correction[p])) throw std::runtime_error("Non-finite path correction");
         h[p] = std::clamp(h[p] + correction[p], -42.f, 42.f);
     }
+}
+
+void validateProfiles(std::span<const float> profiles)
+{
+    if (std::any_of(profiles.begin(), profiles.end(), [](float v) { return !(v >= 0 && v <= 1); }))
+        throw std::invalid_argument("Expected finite prediction scores in [0,1]");
+    const auto [low, high] = std::minmax_element(profiles.begin(), profiles.end());
+    if (*low == *high)
+        throw std::invalid_argument("Constant prediction field");
+}
+
+// All charts share one coarse-to-fine schedule and three robust updates per
+// band. The provider returns edges in vertical then horizontal row-major order.
+template<class Solver, class Prepare>
+std::vector<float> fitBands(int rows, int cols, double ridge, const Solver& freeFit, const Solver& ridgeFit,
+                            Prepare prepare)
+{
+    std::vector<float> h(rows * cols), target(h.size());
+    for (float width : {18.f, 11.f, 7.f, 5.2f, 3.8f, 3.5f}) {
+        const bool attract = width <= 6.5f;
+        const auto& edges = prepare(width, h, attract, target);
+        const auto& fit = attract ? ridgeFit : freeFit;
+        const auto solve = [&](const std::vector<float>& previous) {
+            return fit.solve(phaseRhs({cols, rows}, edges, target, previous, attract ? ridge : 0.));
+        };
+        h = solve({});
+        for (int pass = 0; pass < 3; ++pass) h = solve(h);
+        for (auto& v : h) {
+            if (!std::isfinite(v)) throw std::runtime_error("Non-finite corner fit");
+            v = std::clamp(v, -42.f, 42.f);
+        }
+    }
+    return h;
 }
 
 template<int Side>
@@ -439,31 +482,19 @@ std::vector<float> fitPhase(int rows, int cols, std::span<const float> profiles,
     if (rows < 21 || rows > 181 || cols < 21 || cols > 181 ||
         profiles.size() != static_cast<std::size_t>(rows * cols * kDepth))
         throw std::invalid_argument("Expected a 21..181 by 21..181 grid of 89 samples");
-    if (std::any_of(profiles.begin(), profiles.end(), [](float v) { return !(v >= 0 && v <= 1); }))
-        throw std::invalid_argument("Expected finite prediction scores in [0,1]");
-    const auto [low, high] = std::minmax_element(profiles.begin(), profiles.end());
-    if (*low == *high)
-        throw std::invalid_argument("Constant prediction field");
-
+    validateProfiles(profiles);
     cv::Mat1f input(rows * cols, kDepth);
     std::copy(profiles.begin(), profiles.end(), input[0]);
     auto edges = measureEdges(analyticSignal(input, rows, cols), rows, cols);
     const auto ridges = smooth(input, rows, cols, 0.55, 1.);
     const PinnedFit<Side> freeFit(rows, cols, bend, 0.), ridgeFit(rows, cols, bend, ridge);
-    std::vector<float> h(rows * cols), target(h.size());
-    for (float width : {18.f, 11.f, 7.f, 5.2f, 3.8f, 3.5f}) {
+    const auto prepare = [&](float width, const auto& h, bool attract, auto& target) -> const auto& {
         for (auto& edge : edges) selectBand(edge, h, width);
-        const bool attract = width <= 6.5f;
         if (attract)
             for (int i = 0; i < rows * cols; ++i) target[i] = nearbyRidge(ridges[i], h[i]);
-        const auto& fit = attract ? ridgeFit : freeFit;
-        h = fit.solve(edges, target, {});
-        for (int pass = 0; pass < 3; ++pass) h = fit.solve(edges, target, h);
-        for (auto& v : h) {
-            if (!std::isfinite(v)) throw std::runtime_error("Non-finite corner fit");
-            v = std::clamp(v, -42.f, 42.f);
-        }
-    }
+        return edges;
+    };
+    auto h = fitBands(rows, cols, ridge, freeFit, ridgeFit, prepare);
     if (withPaths) reconcilePaths<Side>(rows, input, edges, h);
     return h;
 }
@@ -480,6 +511,68 @@ std::vector<float> fitGuidePhase(int rows, int cols, std::span<const float> prof
     if (rows != 161 || cols != 161)
         throw std::invalid_argument("Expected a 161 by 161 grid for nine guides");
     return fitPhase<3>(rows, cols, profiles, 4.5, 0.0005);
+}
+
+std::vector<float> fitWidePhase(int rows, int cols, std::span<const float> profiles)
+{
+    const auto valid = [](int n) { return n >= 81 && n <= 641 && (n - 1) % 80 == 0; };
+    if (!valid(rows) || !valid(cols) || profiles.size() != std::size_t(rows * cols * kDepth))
+        throw std::invalid_argument("Expected 81..641 samples per axis in steps of 80, with 89 depths");
+    validateProfiles(profiles);
+    constexpr double bend = 4.5, ridge = .0005;
+    const int gr = 1 + (rows - 1) / 80, gc = 1 + (cols - 1) / 80;
+    const PinnedGrid freeFit(rows, cols, gr, gc, bend, 0.), ridgeFit(rows, cols, gr, gc, bend, ridge);
+    const int vertical = (rows - 1) * cols;
+    std::vector<BandEdge> edges(vertical + rows * (cols - 1));
+
+    // Retain full-precision edge profiles for a bounded prefix. Recompute
+    // the remaining strips as needed. Only the measurement is tiled, never
+    // the fit or its boundary conditions.
+    const int strip = 12000 / cols;
+    constexpr std::size_t mib = 1024 * 1024;
+    const auto cacheBytes = std::min(160 * mib, 224 * mib - profiles.size_bytes());
+    const int budget = static_cast<int>(cacheBytes / sizeof(Edge)) / (2 * cols - 1);
+    const int keep = budget >= rows ? rows : budget / strip * strip;
+    std::vector<Edge> cached;
+    cached.reserve(keep * (2 * cols - 1));
+    int ready = 0;
+    const auto prepare = [&](float width, const auto& h, bool attract, auto& target) -> const auto& {
+        const auto select = [&](Edge& e) {
+            selectBand(e, h, width);
+            const int pos = e.b - e.a == cols ? e.a : vertical + e.a - e.a / cols;
+            edges[pos] = e;
+        };
+        for (auto& edge : cached) select(edge);
+        for (int first = attract ? 0 : ready; first < rows; first += strip) {
+            const int last = std::min(first + strip, rows);
+            // Analytic smoothing reaches 3 rows, edge smoothing 4 more,
+            // plus one forward endpoint. Ridge smoothing alone reaches 2.
+            const bool measure = first >= ready;
+            const int begin = std::max(0, first - (measure ? 7 : 2));
+            const int end = std::min(rows, last + (measure ? 8 : 2));
+            const int height = end - begin;
+            cv::Mat1f input(height * cols, kDepth);
+            std::copy_n(profiles.data() + begin * cols * kDepth, input.total(), input[0]);
+            if (measure) {
+                auto local = measureEdges(analyticSignal(input, height, cols), height, cols);
+                for (auto& e : local) {
+                    e.a += begin * cols;
+                    e.b += begin * cols;
+                    if (e.a < first * cols || e.a >= last * cols) continue;
+                    select(e);
+                    if (first < keep) cached.push_back(e);
+                }
+            }
+            if (attract) {
+                const auto ridges = smooth(input, height, cols, .55, 1.);
+                for (int i = first * cols; i < last * cols; ++i)
+                    target[i] = nearbyRidge(ridges[i - begin * cols], h[i]);
+            }
+        }
+        ready = keep;
+        return edges;
+    };
+    return fitBands(rows, cols, ridge, freeFit, ridgeFit, prepare);
 }
 
 std::vector<float> fitPathPhase(int rows, int cols, std::span<const float> profiles)

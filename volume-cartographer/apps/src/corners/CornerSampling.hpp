@@ -23,6 +23,22 @@ struct Window {
     float lo = 0.f, hi = 1.f;
 };
 
+inline void checkVolume(const vcr::zarr::OpenedArray& volume, bool ct)
+{
+    if (!volume.array || volume.meta.shape.size() != 3 || volume.meta.type.kind != 'u' ||
+        (volume.meta.type.itemsize != 1 && (!ct || volume.meta.type.itemsize != 2)) ||
+        volume.placement.scale != std::array<double, 3>{1, 1, 1} ||
+        volume.placement.offset != std::array<double, 3>{0, 0, 0}) {
+        throw std::invalid_argument(ct ? "expected uint8 or uint16 ZYX CT registered at level zero"
+                                       : "expected uint8 ZYX M7 registered at level zero");
+    }
+    const auto& spec = volume.array->spec();
+    if (volume.meta.chunks.size() != 3 || volume.meta.chunks != spec.chunks || volume.meta.shape != spec.shape ||
+        spec.itemsize != volume.meta.type.itemsize ||
+        std::any_of(spec.chunks.begin(), spec.chunks.end(), [](auto c) { return c <= 0; }))
+        throw std::invalid_argument("sample grid does not match the stored array");
+}
+
 inline float sampleRange(const vcr::zarr::OpenedArray& volume)
 {
     return volume.meta.type.itemsize == 1 ? 255.f : 65535.f;

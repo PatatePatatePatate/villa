@@ -79,6 +79,7 @@ int main(int argc, char** argv)
 {
     std::string input, m7, ct, output, review;
     std::vector<std::string> selected;
+    std::vector<int> guideShape;
     vc::snap::CornerOptions options;
     bool dryRun = false, guideGrid = false;
     int cacheMiB;
@@ -88,9 +89,11 @@ int main(int argc, char** argv)
         ("help,h", "Show this help")
         ("points,p", po::value(&input)->required(), "VC3D v1 point collection JSON")
         ("ids", po::value(&selected)->multitoken()->required(),
-            "Top left, top right, bottom left, bottom right. Use IDs or collection/ID pairs")
+            "IDs or collection/ID pairs in row order, starting at top left")
         ("guide-grid", po::bool_switch(&guideGrid),
             "Use nine IDs in 3 by 3 row order for one 161 by 161 surface instead of four corners")
+        ("guide-shape", po::value(&guideShape)->multitoken(),
+            "Use ROWS COLS guides (2 to 9 per axis) in row order, with 80 intervals per guide spacing")
         ("path-consensus", po::bool_switch(&options.pathConsensus),
             "Use the experimental path fit (81 x 81 with four points, 161 x 161 with nine)")
         ("compare-paths", po::bool_switch(&options.comparePaths),
@@ -98,8 +101,8 @@ int main(int argc, char** argv)
         ("volume-uuid", po::value(&options.volumeUuid)->required(), "Target catalog volume ID")
         ("source-scale", po::value<double>(), "Scale of exported XYZ relative to volume XYZ if missing in JSON")
         ("m7", po::value(&m7)->required(), "Local registered uint8 ZYX M7 store root (level zero)")
-        ("rows", po::value<int>(), "Knot rows (21 to 181). Default uses the mean side length")
-        ("cols", po::value<int>(), "Knot columns (21 to 181). Default uses the mean side length")
+        ("rows", po::value<int>(), "Knot rows for four corners (21 to 181). Guide modes determine the size")
+        ("cols", po::value<int>(), "Knot columns for four corners (21 to 181). Guide modes determine the size")
         ("cache-mib", po::value(&cacheMiB)->default_value(128),
             "Shared decoded M7 and CT chunk budget in MiB (0 disables reuse)")
         ("allow-sparse", po::bool_switch(&options.allowSparse), "Treat absent M7 chunks as intentional Zarr fill")
@@ -115,7 +118,14 @@ int main(int argc, char** argv)
         ("dry-run", po::bool_switch(&dryRun), "Print diagnostics without writing a surface");
     try {
         po::variables_map args;
-        po::store(po::parse_command_line(argc, argv, help), args);
+        const auto command = po::parse_command_line(argc, argv, help);
+        for (const auto& opt : command.options) {
+            // Boost concatenates repeated vector options. Keep the two
+            // dimensions together so an incomplete flag cannot be hidden.
+            if (opt.string_key == "guide-shape" && opt.value.size() != 2)
+                throw std::invalid_argument("specify --guide-shape ROWS COLS together");
+        }
+        po::store(command, args);
         if (args.count("help")) {
             std::cout << help << '\n';
             return 0;
@@ -124,7 +134,18 @@ int main(int argc, char** argv)
         if (cacheMiB < 0 || std::size_t(cacheMiB) > (std::numeric_limits<std::size_t>::max() >> 20))
             throw std::invalid_argument("expected a nonnegative --cache-mib that fits in memory size units");
         if (guideGrid && selected.size() != 9) throw std::invalid_argument("specify nine ordered --ids with --guide-grid");
-        if (!guideGrid && selected.size() != 4) throw std::invalid_argument("specify four ordered --ids");
+        if (args.count("guide-shape")) {
+            if (guideGrid) throw std::invalid_argument("choose --guide-shape or --guide-grid");
+            if (guideShape.size() != 2 || std::any_of(guideShape.begin(), guideShape.end(),
+                                                     [](int n) { return n < 2 || n > 9; }))
+                throw std::invalid_argument("--guide-shape expects ROWS COLS with each count in [2,9]");
+            if (selected.size() != std::size_t(guideShape[0] * guideShape[1]))
+                throw std::invalid_argument("supply one ordered ID per guide in row order");
+            if (!review.empty() || options.pathConsensus || options.comparePaths || options.editable)
+                throw std::invalid_argument("--guide-shape supports a phase fit with --output or --dry-run");
+        } else if (!guideGrid && selected.size() != 4) {
+            throw std::invalid_argument("specify four ordered --ids");
+        }
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
         if (int(dryRun) + int(!output.empty()) + int(!review.empty()) != 1)
             throw std::invalid_argument("choose one of --output, --review or --dry-run");
@@ -182,6 +203,12 @@ int main(int argc, char** argv)
             return result;
         };
         auto surface = [&] {
+            if (!guideShape.empty()) {
+                const auto guides = vc::snap::loadPatchPoints(input, selected, options.volumeUuid, scale);
+                return fit(guides, [&](const auto& points, const auto& array, const auto& opts, auto*, auto*) {
+                    return vc::snap::surfaceFromGuidePatch(points, guideShape[0], guideShape[1], array, opts);
+                });
+            }
             if (guideGrid) {
                 std::array<std::string, 9> ids;
                 std::copy(selected.begin(), selected.end(), ids.begin());
@@ -197,8 +224,8 @@ int main(int argc, char** argv)
         meta["corner_fit"]["point_ids"] = selected;
         if (scale) meta["corner_fit"]["source_scale"] = *scale;
         if (!dryRun) {
-            // At most 181 x 181. A contiguous strip keeps even the smallest
-            // patches readable without decoding full 1024 x 1024 tiles.
+            // A contiguous strip keeps patches up to 641 x 641 readable
+            // without decoding full 1024 x 1024 tiles.
             vcr::tifxyz::WriteOptions settings;
             settings.tile.reset();
             settings.compression = "none";

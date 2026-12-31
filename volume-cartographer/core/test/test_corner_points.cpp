@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using Ids = std::array<std::string, 4>;
@@ -222,4 +223,20 @@ TEST_CASE("the center guide must have a distinct XYZ position in the declared fr
     center["p"] = {52.5, 52.5, 47.75};
     center["coordinates"] = {{"scale_factor", 0.5}};
     CHECK_THROWS_AS(ex.loadGuides(), std::invalid_argument);
+}
+
+TEST_CASE("Rectangular guide IDs follow the same coordinate rules as a three by three export")
+{
+    GuideExport ex;
+    const auto nine = ex.loadGuides();
+    std::vector<std::string> ids(guideIds.begin(), guideIds.begin() + 6);
+    const auto points = vc::snap::loadPatchPoints(ex.file, ids, "007", .5);
+    REQUIRE(points.size() == 6);
+    CHECK(std::equal(points.begin(), points.end(), nine.begin()));
+    ids.back() = ids.front();
+    CHECK_THROWS_AS((void)vc::snap::loadPatchPoints(ex.file, ids, "007", .5), std::invalid_argument);
+    ids.resize(3);
+    CHECK_THROWS_AS((void)vc::snap::loadPatchPoints(ex.file, ids, "007", .5), std::invalid_argument);
+    ids.resize(82);
+    CHECK_THROWS_AS((void)vc::snap::loadPatchPoints(ex.file, ids, "007", .5), std::invalid_argument);
 }

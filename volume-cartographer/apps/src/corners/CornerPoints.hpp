@@ -3,7 +3,9 @@
 #include <array>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace vc::snap {
 
@@ -18,6 +20,12 @@ namespace vc::snap {
 // The caller selects the orientation. Entry 3 * row + column is never reordered.
 [[nodiscard]] std::array<std::array<double, 3>, 9> loadGuidePoints(
     const std::filesystem::path& input, const std::array<std::string, 9>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale);
+
+// Dynamic grids use the same point/frame checks. The caller validates the
+// requested row and column counts before addressing the returned positions.
+[[nodiscard]] std::vector<std::array<double, 3>> loadPatchPoints(
+    const std::filesystem::path& input, std::span<const std::string> ids,
     const std::string& volumeUuid, std::optional<double> sourceScale);
 
 } // namespace vc::snap
