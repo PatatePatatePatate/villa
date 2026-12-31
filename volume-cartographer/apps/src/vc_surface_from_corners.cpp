@@ -31,11 +31,13 @@ void requireOutside(const fs::path& input, const fs::path& dest)
 void saveInspection(fs::path folder, const vc::snap::CornerInspection& review,
                     vcr::tifxyz::Surface& surface, const vcr::tifxyz::WriteOptions& settings)
 {
-    // Keep absolute coordinates and IDs in tifxyz only. The profile samples
-    // still contain private scan material.
+    // Keep absolute coordinates and point IDs in tifxyz only. The profile
+    // samples still contain private scan material.
     const auto& fit = surface.metadata().extra.at("corner_fit");
     nlohmann::json result = {
         {"format", "vc-corner-review-v1"}, {"rows", fit.at("rows")}, {"cols", fit.at("cols")},
+        {"review_priority", fit.at("review_priority")},
+        {"weak_support_cell", fit.at("weak_support_cell")},
         {"flags", fit.at("flags")}, {"offsets", review.offsets}, {"m7_u8", review.m7}};
     if (!review.ct.empty()) result["ct_u8"] = review.ct;
     // Publish the review and the exact surface together. Neither is visible
@@ -45,8 +47,10 @@ void saveInspection(fs::path folder, const vc::snap::CornerInspection& review,
     const auto stage = folder.parent_path() / (".vc_corner_review_" + std::to_string(stamp));
     if (!fs::create_directory(stage)) throw std::runtime_error("cannot stage the local review");
     try {
-        vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
         vcr::tifxyz::write(stage / "proposal.tifxyz", surface, settings);
+        // The writer assigns the UUID when materializing a new surface.
+        result["surface_uuid"] = surface.metadata().uuid;
+        vcr::zarr::atomicWrite(stage / "profiles.json", result.dump(), vcr::zarr::Durability::Fsync);
         vcr::files::publishPath(stage, folder, false);
     } catch (...) {
         std::error_code ignored;

@@ -1,5 +1,6 @@
 #include "CornerSurface.hpp"
 #include "CornerPhase.hpp"
+#include "CornerReview.hpp"
 
 #include <opencv2/core.hpp>
 #include <vc_object_store/objects/GeometryCoordinates.hpp>
@@ -363,6 +364,7 @@ vcr::tifxyz::Surface surfaceFromCorners(
         }
         *inspection = std::move(review);
     }
+    const auto review = cornerReview(h, w, stack, offsets);
     vcr::tifxyz::Metadata meta;
     meta.scale = {1.0 / pitch, 1.0 / pitch};
     meta.extra = {
@@ -370,6 +372,8 @@ vcr::tifxyz::Surface surfaceFromCorners(
         {"review_status", "unreviewed"}, {"method", "four_corner_phase"},
         {"corner_fit", {{"rows", h}, {"cols", w}, {"flags", flags}, {"allow_sparse", options.allowSparse},
             {"m7_support", support}, {"min_face_cosine", cosine},
+            {"review_priority", review.priority}, {"weak_support_cell", review.weakCell},
+            {"mean_support_gap", review.gap}, {"rms_neighbor_offset_step", review.rms},
             {"max_neighbor_offset_step", maxStep}, {"at_search_limit", atLimit}}}};
     return vcr::tifxyz::Surface(h, w, std::move(xyz), {}, std::move(meta));
 }

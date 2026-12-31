@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-IjFTgO0XKEX1l9Vy+oUnJwPxaJU3aBuiU5TWD0YwZR8=' 'sha256-1Ao9w7mEui4KhJrw7QPdr4hBECeGxSAvu2WIyZFqsaE='; style-src 'sha256-GOZMOSKlPTK2XC7BZ5+TOvUam60USjDNJM4hJzZhOt4='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-mROtPD86Oj6aBcSPY6v+brmYYNhOscEznqhuA5yP38c=' 'sha256-KWQH7GfTqUaEukD9vsNvRllcwku8/vz0aPpae00riJw='; style-src 'sha256-FvMHhAr6C3wwl4qBYP2hYKBpOfpLCOhrd7bADMPvAkU='; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Sheet inspector · Four-corner review</title>
 <style>
 :root {
@@ -76,7 +76,32 @@ header { padding-bottom: 18px; border-bottom: 1px solid var(--border) }
   background: #fff1ef; border: 1px solid #eccdc9; color: #832422;
   margin-top: 15px; padding: 12px 15px; border-radius: 9px;
 }
-#busy { font-size: 14px; margin-top: 12px; color: var(--secondary) }
+#busy, #queue { margin-top: 12px }
+#progress, #order, #identity { font-size: 13px; color: var(--secondary); overflow-wrap: anywhere }
+#queue-nav { gap: 8px; font-size: 14px }
+#queue-nav button { padding-inline: 10px }
+#queue-nav button:disabled { opacity: .48; cursor: default }
+#entries {
+  position: relative; list-style: none; margin: 8px 0 0; padding: 5px;
+  max-height: 158px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--paper);
+}
+#entries button {
+  display: grid; width: 100%; gap: 4px 12px; padding: 7px 10px;
+  grid-template-columns: 1fr 1.65fr .9fr 1.6fr;
+  white-space: normal; text-align: left; overflow-wrap: anywhere;
+  font-size: 13px; font-weight: 450; border-color: transparent;
+}
+#entries [aria-current] { background: #e0f3eb; border-color: var(--accent) }
+#entries button:disabled { color: #832422; cursor: default; grid-template-columns: 1fr 4fr }
+#entries bdi:nth-child(2) { font: 12px/1.45 var(--mono) }
+@media (max-width: 760px) {
+  #entries button, #entries button:disabled { grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; padding: 6px 8px }
+  #entries bdi:nth-child(3) { grid-column: 2; grid-row: 1; font-weight: 580 }
+  #entries bdi:nth-child(2), #entries bdi:last-child { grid-column: 1 / -1 }
+  #entries button:enabled bdi:nth-child(2) { color: var(--secondary); font-size: 11px }
+  #entries { max-height: 182px }
+}
 #landing { max-width: 760px; margin: clamp(32px, 9vh, 105px) auto }
 .landing-box {
   border: 1.5px dashed #9fb6b0; background: var(--paper); text-align: center;
@@ -160,6 +185,7 @@ summary { font-weight: 600; width: fit-content }
   width: 100%; margin-top: 5px; padding: 5px 9px;
   min-width: 0; font: 15px var(--mono); color: var(--ink);
 }
+#weak { grid-column: 1 / -1; color: var(--accent) }
 #stats { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 17px }
 #stats h3 { font-size: 13px; font-weight: 580; color: var(--secondary) }
 #stats dl { display: flex; justify-content: space-between; gap: 9px; margin-top: 10px }
@@ -301,9 +327,23 @@ summary { font-weight: 600; width: fit-content }
     <button type="button" id="clear">Clear</button>
   </div>
 </header>
-<input hidden id="chooser" type="file" accept=".json,application/json" aria-label="Choose a local review export">
+<input hidden id="chooser" type="file" multiple accept=".json,application/json" aria-label="Choose local review exports">
 <p id="notice" role="alert" hidden></p>
-<p id="busy" role="status" hidden>Reading the selected file on this device…</p>
+<div id="busy" class="row wrap" hidden>
+  <span id="progress" role="status"></span>
+  <button id="cancel" type="button">Cancel</button>
+</div>
+<section id="queue" aria-labelledby="queue-title" hidden>
+  <div class="row spread wrap">
+    <div><h2 id="queue-title">Review queue</h2><p id="order"></p></div>
+    <div class="row" id="queue-nav">
+      <button id="previous" type="button">Previous</button>
+      <output id="position" aria-live="polite"></output>
+      <button id="next" type="button">Next</button>
+    </div>
+  </div>
+  <ol id="entries" aria-label="Review files"></ol>
+</section>
 <section id="landing" aria-labelledby="start-heading">
   <div class="landing-box">
     <svg class="illustration" aria-hidden="true" viewBox="0 0 280 150" fill="none" stroke-linejoin="round">
@@ -323,7 +363,8 @@ summary { font-weight: 600; width: fit-content }
       </g>
     </svg>
     <h2 id="start-heading">Inspect a proposed sheet</h2>
-    <p>Drop a review JSON here to compare the fitted surface with its input profiles along rows and columns.</p>
+    <p>Drop a review JSON to compare the fit with its profiles along rows and columns. Open several files together to build a review queue.</p>
+    <p>Each export folder contains a <code>profiles.json</code>. Search their parent folder for that name, select the matching files and drop them here together.</p>
     <div class="row wrap">
       <button class="primary open" type="button">
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -331,15 +372,16 @@ summary { font-weight: 600; width: fit-content }
         </svg>Open JSON
       </button>
     </div>
-    <p class="small"><code>vc-corner-review-v1</code> · One file up to 32 MiB</p>
+    <p class="small"><code>vc-corner-review-v1</code> · Up to 128 files · 32 MiB each · 512 MiB total</p>
   </div>
-  <p class="privacy">The viewer reads your file locally in memory and never uploads or saves it.</p>
+  <p class="privacy">The viewer reads files locally in memory and never uploads or saves them.</p>
 </section>
 <section id="workspace" aria-label="Review workspace" hidden tabindex="-1">
   <div class="file-line row">
     <span id="source-tag"></span>
     <span id="dimensions"></span>
     <span id="flag-count"></span>
+    <span id="identity" hidden></span>
   </div>
   <details id="flags" hidden>
     <summary id="flag-heading">Export flags</summary>
@@ -400,6 +442,7 @@ summary { font-weight: 600; width: fit-content }
           <legend class="sr">Selected grid point, numbered from one</legend>
           <label>Row<input id="row" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
           <label>Column<input id="col" type="number" step="1" min="1" inputmode="numeric" autocomplete="off"></label>
+          <button type="button" id="weak" title="Lowest local M7 support on a 7 by 7 sample grid. Verify against CT." hidden>Show weak area</button>
         </fieldset>
         <section id="stats">
           <div class="row spread"><h3>At the selected point</h3><span id="pin-label" hidden>Fixed corner</span></div>
@@ -428,13 +471,15 @@ summary { font-weight: 600; width: fit-content }
       <li>Rows and columns start at 1. Rows increase downward on the overview. The upper slice runs left to right across columns. The lower slice follows increasing rows. Horizontal distances follow grid indices. The aspect ratio is for display only.</li>
       <li>Each profile has 89 samples, from −44 to +44 voxels along its local normal. Positive offsets point upward in both slices. The starting plane is the zero-offset line of the four-corner scaffold.</li>
       <li>M7 values are surface prediction scores on a 0–1 scale. A bright band alone cannot establish sheet identity. Check the continuity of the fitted curve and its neighboring bands in both directions.</li>
-      <li id="ct-help">CT values are exported 8-bit intensities without density calibration. Switching channels keeps the same fit.</li>
+      <li id="ct-help">CT uses a separate 8-bit display window for each patch. Compare structures within a patch. Brightness can differ across patches.</li>
       <li>At-fit values interpolate the two neighboring depth samples. The overview rescales its offset colors to the largest absolute displacement, rounded up to a whole voxel. Colors describe displacement only.</li>
+      <li>Priority ranks patches for review within comparable grids. Use the same scan and sampling setup. Mixed grid sizes keep input order. Use the up and down arrows on a queue entry to move between readable files.</li>
+      <li id="weak-help" hidden>Show weak area jumps to the lowest mean M7 support among 49 candidate centers. Each mean uses a neighborhood up to 11 × 11 points, before rounding to display values. Check the original CT there.</li>
       <li>This is a visual review aid. It cannot certify a fit or edit your file. Drop a new export to replace this view. Clear or close the page to release the selected data. The viewer does not upload data or use browser storage.</li>
     </ul>
   </details>
 </section>
-<div id="drop-overlay" hidden aria-hidden="true">Drop one review JSON to open it</div>
+<div id="drop-overlay" hidden aria-hidden="true">Drop review JSON files to open them</div>
 <noscript>JavaScript must be enabled to inspect a file locally.</noscript>
 </main>
 <template id="plot-template">
@@ -464,7 +509,8 @@ summary { font-weight: 600; width: fit-content }
 const DEPTH = 89;
 const ZERO = 44;
 const FILE_LIMIT = 32 * 1024 * 1024;
-const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags']);
+const FIELDS = new Set(['format','rows','cols','offsets','m7_u8','ct_u8','flags',
+                        'surface_uuid','review_priority','weak_support_cell']);
 
 class ReviewError extends Error {}
 
@@ -487,9 +533,17 @@ function readReview(raw) {
   requireReview(raw && typeof raw === 'object' && !Array.isArray(raw) &&
     raw.format === 'vc-corner-review-v1', 'Choose a vc-corner-review-v1 export.');
   requireReview(Object.keys(raw).every(key => FIELDS.has(key)), 'Unexpected fields in this review export.');
-  const {rows, cols, offsets, flags} = raw;
+  const {rows, cols, offsets, flags, surface_uuid:uuid, review_priority:priority, weak_support_cell:weak} = raw;
+  requireReview(uuid === undefined || (typeof uuid === 'string' && uuid.length <= 128 &&
+    uuid.trim().length && !/[\ud800-\udfff]/u.test(uuid) && new TextEncoder().encode(uuid).length <= 128),
+    'Surface UUID must be nonempty text up to 128 UTF-8 bytes.');
+  requireReview(priority === undefined || (Number.isFinite(priority) && priority >= 0),
+    'Review priority must be a finite nonnegative number.');
   requireReview([rows, cols].every(n => Number.isInteger(n) && n >= 21 && n <= 181),
     'Each grid dimension must be an integer from 21 to 181.');
+  requireReview(weak === undefined || (Array.isArray(weak) && weak.length === 2 &&
+    weak.every((v,i) => Number.isInteger(v) && v >= 0 && v < (i ? cols : rows))),
+    'Weak support cell must be a zero-based row and column within this grid.');
   const size = rows * cols;
   requireReview(Array.isArray(flags) && flags.every(x => typeof x === 'string'), 'Flags must be a list of strings.');
   requireReview(Array.isArray(offsets) && offsets.length === size, 'The export needs one offset per grid point.');
@@ -505,7 +559,7 @@ function readReview(raw) {
   requireReview(corners.every(p => h[p] === 0), 'The offsets at all four corners must be zero.');
   const m7 = decodeBytes(raw.m7_u8, size * DEPTH, 'M7');
   const ct = Object.hasOwn(raw, 'ct_u8') ? decodeBytes(raw.ct_u8, size * DEPTH, 'CT') : null;
-  return {rows, cols, h, flags, corners, m7, ct, extent:Math.ceil(extent)};
+  return {rows, cols, h, flags, corners, m7, ct, extent:Math.ceil(extent), uuid, priority, weak};
 }
 
 // In each row-major profile, slot 0 is −44 and slot 88 is +44.
@@ -534,6 +588,11 @@ let channel = 'm7';
 let synthetic = false;
 let flagPage = 0;
 let reader = null;
+let generation = 0;
+let queue = [];
+let queueOrder = '';
+let current = -1;
+let pending = -1;
 let frame = 0;
 const pins = el('pins');
 const map = el('map');
@@ -783,7 +842,7 @@ function disposeData() {
     }
   }
   pins.replaceChildren();
-  for (const key of ['source-tag','dimensions','map-rows','map-cols','live','offset','m7-value',
+  for (const key of ['source-tag','dimensions','identity','map-rows','map-cols','live','offset','m7-value',
                      'ct-value','flag-count','flag-page','flag-heading','low','high','map-caption'])
     el(key).textContent = '';
   el('flag-list').replaceChildren();
@@ -792,9 +851,10 @@ function disposeData() {
     field.removeAttribute('max');
   }
   el('chooser').value = '';
+  el('weak').hidden = el('weak-help').hidden = true;
 }
 
-function openReview(next, isExample) {
+function openReview(next, isExample, focus=false) {
   disposeData();
   model = next;
   synthetic = isExample;
@@ -807,6 +867,9 @@ function openReview(next, isExample) {
   el('source-tag').textContent = isExample ? 'Synthetic example' : 'Local export';
   el('source-tag').classList.toggle('synthetic', isExample);
   el('dimensions').textContent = rows + ' rows × ' + cols + ' columns';
+  el('identity').hidden = model.uuid === undefined && model.priority === undefined;
+  el('identity').textContent = el('identity').hidden ? '' : uuidLabel(model)+' · '+scoreLabel(model);
+  el('weak').hidden = el('weak-help').hidden = !model.weak;
   const example = el('actions').querySelector('.example');
   if (example) example.hidden = isExample;
   el('row').max = rows;
@@ -819,70 +882,254 @@ function openReview(next, isExample) {
   el('ct').textContent = isExample ? 'Synthetic CT' : 'CT intensity';
   el('ct-help').textContent = isExample
     ? 'The synthetic intensity channel illustrates the display only. It contains no real CT samples.'
-    : 'CT values are exported 8-bit intensities without density calibration. Switching channels keeps the same fit.';
+    : 'CT uses a separate 8-bit display window for each patch. Compare structures within a patch. Brightness can differ across patches.';
   el('ct-help').hidden = el('channels').hidden = el('ct-stat').hidden = !ct;
   el('m7-only').hidden = Boolean(ct);
   showFlags(0);
   setChannel('m7');
   selectPoint(Math.floor(rows/2), Math.floor(cols/2));
-  el('workspace').focus({preventScroll:true});
+  if (focus) el('workspace').focus({preventScroll:true});
 }
 
 function cancelRead() {
+  ++generation;
+  pending = -1;
   const prior = reader;
   reader = null;
-  if (prior) {
-    prior.onload = prior.onerror = null;
-    prior.abort();
-  }
+  if (prior) prior.abort();
   el('busy').hidden = true;
+  el('progress').textContent = '';
+}
+
+function resetQueue() {
+  queue = [];
+  current = -1;
+  el('queue').hidden = true;
+  el('entries').replaceChildren();
+  el('order').textContent = el('position').textContent = '';
 }
 
 function clearReview(focus) {
   cancelRead();
+  resetQueue();
   disposeData();
+  el('notice').textContent = '';
   el('workspace').hidden = el('actions').hidden = el('notice').hidden = true;
   el('landing').hidden = el('local-tag').hidden = false;
   if (focus) el('landing').querySelector('.open').focus();
 }
 
+function reason(error) {
+  return error instanceof ReviewError ? error.message : 'Unable to read a complete review JSON.';
+}
+
 function problem(error) {
   el('busy').hidden = true;
-  const why = error instanceof ReviewError ? error.message : 'Unable to read a complete review JSON.';
-  el('notice').textContent = why + (model ? ' The previous view is unchanged.' : '');
+  el('notice').textContent = reason(error) + (model ? ' The previous view is unchanged.' : '');
   el('notice').hidden = false;
 }
 
-function openFiles(files) {
-  cancelRead();
-  el('notice').hidden = true;
-  if (!files || files.length !== 1) return problem(new ReviewError('Select exactly one review JSON.'));
-  const file = files[0];
-  if (!/\.json$/i.test(file.name)) return problem(new ReviewError('Choose a file ending in .json.'));
-  if (file.size > FILE_LIMIT) return problem(new ReviewError('Choose a review file no larger than 32 MiB.'));
-  if (file.size === 0) return problem(new ReviewError('This file is empty.'));
-  el('busy').hidden = false;
+async function readFile(file) {
+  requireReview(/\.json$/i.test(file.name), 'Choose a file ending in .json.');
+  requireReview(file.size <= FILE_LIMIT, 'Choose a review file no larger than 32 MiB.');
+  requireReview(file.size > 0, 'This file is empty.');
   const active = new FileReader();
   reader = active;
-  active.onload = () => {
-    if (reader !== active) return;
-    reader = null;
-    el('busy').hidden = true;
-    try {
-      const review = readReview(JSON.parse(active.result));
-      openReview(review, false);
-    } catch (error) {
-      problem(error);
-    }
-  };
-  active.onerror = () => {
-    if (reader !== active) return;
-    reader = null;
-    problem(new ReviewError('The selected file could not be read.'));
-  };
-  try { active.readAsText(file); }
-  catch (error) { cancelRead(); problem(error); }
+  try {
+    await new Promise((resolve, reject) => {
+      active.onload = resolve;
+      active.onerror = active.onabort = () => reject(new ReviewError('The selected file could not be read.'));
+      active.readAsText(file);
+    });
+    requireReview(reader === active, 'Read cancelled.');
+    return readReview(JSON.parse(active.result));
+  } finally {
+    if (reader === active) reader = null;
+  }
 }
+
+function shortText(text, limit) {
+  return text.slice(0,limit).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '�') +
+    (text.length > limit ? '…' : '');
+}
+
+const uuidLabel = item => item.uuid === undefined ? 'No UUID' : 'UUID '+shortText(item.uuid,128);
+function scoreLabel({priority}, compact=false) {
+  if (priority === undefined) return 'Unranked';
+  return 'Priority '+(compact && String(priority).length > 8 ? priority.toPrecision(5) : priority);
+}
+
+// Keep file handles and metadata only. The compact flag label is not an identity check.
+function summary({rows, cols, uuid, priority, flags, weak, ct}) {
+  const first = flags.slice(0,3).map(flag => shortText(flag,64) || '(Blank flag)');
+  const label = flags.length+' flag'+(flags.length === 1 ? '' : 's');
+  return {grid:rows+'×'+cols, uuid, priority, flags:[label,...first].join(' · '),
+          metadata:JSON.stringify([weak, Boolean(ct), flags])};
+}
+
+async function readEntry(item) {
+  const next = await readFile(item.file);
+  requireReview(Object.entries(summary(next)).every(([key,value]) => item[key] === value),
+    'Review metadata changed. Reopen the files.');
+  return next;
+}
+
+function compareEntries(a,b) {
+  if (a.error || b.error) return Number(!!a.error)-Number(!!b.error) || a.index-b.index;
+  if (a.priority === undefined || b.priority === undefined)
+    return Number(a.priority === undefined)-Number(b.priority === undefined) || a.index-b.index;
+  const x = a.uuid ?? '', y = b.uuid ?? '';
+  return b.priority-a.priority || (x < y ? -1 : x > y ? 1 : a.index-b.index);
+}
+
+function adjacent(step) {
+  let i = current+step;
+  while (queue[i]?.error) i += step;
+  return queue[i] ? i : -1;
+}
+
+function showQueue() {
+  const list = el('entries');
+  const restoreFocus = list.contains(document.activeElement);
+  const tabStop = current >= 0 ? current : queue.findIndex(item => !item.error);
+  const valid = queue.filter(item => !item.error);
+  const ranked = valid.filter(item => item.priority !== undefined).length;
+  el('order').textContent = queueOrder+' · '+(valid.length-ranked)+' unranked · '+(queue.length-valid.length)+' invalid';
+  el('position').textContent = current < 0 ? 'None selected' : (current+1)+' of '+queue.length;
+  el('previous').disabled = adjacent(-1) < 0;
+  el('next').disabled = adjacent(1) < 0;
+  el('queue').hidden = false;
+  list.replaceChildren();
+  queue.forEach((item,i) => {
+    const row = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    const name = 'File '+(item.index+1)+' · '+shortText(item.file.name,64);
+    const labels = item.error ? [name, 'Invalid · '+item.error] :
+      [name+' · '+item.grid, uuidLabel(item), scoreLabel(item,true), item.flags];
+    for (const text of labels) {
+      const field = document.createElement('bdi');
+      field.textContent = text;
+      button.appendChild(field);
+    }
+    button.disabled = !!item.error;
+    if (!item.error) button.title = scoreLabel(item);
+    if (i === current) button.setAttribute('aria-current','true');
+    button.tabIndex = i === tabStop ? 0 : -1;
+    button.addEventListener('click', () => selectEntry(i));
+    row.appendChild(button);
+    list.appendChild(row);
+  });
+  if (tabStop >= 0) {
+    const selected = list.children[tabStop].firstChild;
+    if (restoreFocus) selected.focus({preventScroll:true});
+    list.scrollTop = selected.offsetTop - (list.clientHeight-selected.offsetHeight)/2;
+  }
+}
+
+async function selectEntry(i) {
+  if (!queue[i] || queue[i].error || pending === i) return;
+  cancelRead();
+  if (i === current) return;
+  pending = i;
+  const ticket = generation;
+  el('busy').hidden = false;
+  el('progress').textContent = 'Opening file '+(i+1)+' of '+queue.length+'…';
+  try {
+    const next = await readEntry(queue[i]);
+    if (generation !== ticket) return;
+    current = i;
+    openReview(next,false);
+  } catch (error) {
+    if (generation !== ticket) return;
+    queue[i].error = reason(error);
+    problem(error);
+  }
+  pending = -1;
+  el('busy').hidden = true;
+  showQueue();
+}
+
+async function openFiles(files) {
+  if (!files?.length) return;
+  cancelRead();
+  const ticket = generation;
+  el('notice').hidden = true;
+  if (files.length > 128) return problem(new ReviewError('Select up to 128 files.'));
+  const selected = Array.from(files);
+  if (selected.reduce((sum,file) => sum+file.size,0) > 512*1024*1024)
+    return problem(new ReviewError('Select no more than 512 MiB in total.'));
+  el('busy').hidden = false;
+  if (selected.length === 1) {
+    const initialFocus = document.activeElement;
+    el('progress').textContent = 'Reading the selected file on this device…';
+    try {
+      const next = await readFile(selected[0]);
+      if (ticket !== generation) return;
+      const focus = document.activeElement === initialFocus;
+      resetQueue();
+      openReview(next,false,focus);
+    } catch (error) {
+      if (ticket === generation) problem(error);
+    }
+    if (ticket === generation) el('busy').hidden = true;
+    return;
+  }
+  const entries = [];
+  for (const [index,file] of selected.entries()) {
+    el('progress').textContent = 'Checking file '+(index+1)+' of '+selected.length+'…';
+    try {
+      entries.push({file,index,...summary(await readFile(file))});
+    } catch (error) {
+      entries.push({file,index,error:reason(error)});
+    }
+    if (ticket !== generation) return;
+  }
+  const grids = new Set(entries.filter(item => !item.error).map(item => item.grid));
+  let order = grids.size > 1 ? 'Mixed grid sizes · Priority sorting off · Input order' : 'Input order';
+  if (grids.size === 1 && entries.some(item => item.priority !== undefined)) {
+    entries.sort(compareEntries);
+    order = 'Highest priority first';
+  }
+  // Keep the previous view intact until the first selected file is ready.
+  const start = entries.findIndex(item => !item.error);
+  let next;
+  if (start >= 0) {
+    el('progress').textContent = 'Opening file '+(start+1)+' of '+entries.length+'…';
+    try { next = await readEntry(entries[start]); }
+    catch (error) {
+      if (ticket === generation) problem(error);
+      return;
+    }
+  }
+  if (ticket !== generation) return;
+  queue = entries;
+  queueOrder = order;
+  current = start;
+  if (next) openReview(next,false);
+  else {
+    disposeData();
+    el('workspace').hidden = el('landing').hidden = el('local-tag').hidden = true;
+    el('actions').hidden = false;
+  }
+  el('busy').hidden = true;
+  showQueue();
+}
+
+el('previous').addEventListener('click', () => selectEntry(adjacent(-1)));
+el('next').addEventListener('click', () => selectEntry(adjacent(1)));
+el('queue').addEventListener('keydown', event => {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  event.preventDefault();
+  selectEntry(adjacent(event.key === 'ArrowUp' ? -1 : 1));
+});
+el('cancel').addEventListener('click', cancelRead);
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !el('busy').hidden) cancelRead();
+});
+el('weak').addEventListener('click', () => {
+  if (model?.weak) selectPoint(...model.weak);
+});
 
 for (const button of document.querySelectorAll('.open'))
   button.addEventListener('click', () => el('chooser').click());

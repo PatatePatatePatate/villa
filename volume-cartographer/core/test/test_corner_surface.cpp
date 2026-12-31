@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "CornerSurface.hpp"
+#include "CornerReview.hpp"
 #include "support/TempDir.hpp"
 
 #include <vc_reader/zarr_write.hpp>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -73,8 +75,54 @@ TEST_CASE("A rectangular M7 fit round-trips exactly through tifxyz and keeps its
     CHECK(read.metadata().scale[1] == 0.5);
     CHECK(read.metadata().extra.at("review_status") == "unreviewed");
     CHECK(read.metadata().extra.at("volume_uuid") == "synthetic");
-    CHECK(read.metadata().extra.at("corner_fit").at("m7_support") == 1.0);
+    const auto& fit = read.metadata().extra.at("corner_fit");
+    CHECK(fit.at("m7_support") == 1.0);
+    CHECK(fit.at("mean_support_gap") == 0.0);
+    CHECK(fit.at("review_priority") == 0.0);
     CHECK_THROWS(vcr::tifxyz::write(path, out, settings));
+}
+
+TEST_CASE("Low M7 support sets a review order without moving the surface")
+{
+    constexpr int h = 41, w = 61;
+    std::vector<float> m7(h * w * 89, 0), offsets(h * w, 0);
+    const auto empty = cornerReview(h, w, m7, offsets);
+    CHECK(empty.priority == 10.0);
+    CHECK(empty.rms == 0.0);
+    CHECK(empty.weakCell[0] == h / 2);
+    CHECK(empty.weakCell[1] == w / 2);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            const bool low = std::abs(r - 8) <= 5 && std::abs(c - 42) <= 5;
+            m7[89 * (r * w + c) + (low ? 48 : 44)] = 1;
+        }
+    const auto flat = cornerReview(h, w, m7, offsets);
+    CHECK(flat.priority == flat.gap);
+    CHECK(std::abs(flat.gap - 121. * 4 / (h * w)) < 1e-12);
+    CHECK(flat.weakCell[0] == 8);
+    CHECK(flat.weakCell[1] == 42);
+    offsets[8 * w + 42] = 0.5f;
+    const auto peak = cornerReview(h, w, m7, offsets);
+    const double rms = std::sqrt(0.25 * (1. / ((h - 1) * w) + 1. / (h * (w - 1))));
+    CHECK(std::abs(peak.gap - (121. * 4 - .5) / (h * w)) < 1e-12);
+    CHECK(std::abs(peak.priority - peak.gap * .5 / rms) < 1e-12);
+    CHECK(offsets[8 * w + 42] == .5f);
+}
+
+TEST_CASE("Review bounds and subvoxel interpolation match the native profile convention")
+{
+    constexpr int h = 21, w = 30;
+    std::vector<float> m7(h * w * 89, 0), z(h * w, 0);
+    for (int i = 0; i < h * w; ++i) {
+        z[i] = i % 2 ? -42.f : 41.5f;
+        m7[i * 89 + (i % 2 ? 2 : 86)] = .5f;
+    }
+    CHECK(cornerReview(h, w, m7, z).gap == 0.0);
+    CHECK_THROWS_AS(cornerReview(w, w, m7, z), std::invalid_argument);
+    z[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(cornerReview(h, w, m7, z), std::invalid_argument);
+    z[0] = -42.1f;
+    CHECK_THROWS_AS(cornerReview(h, w, m7, z), std::invalid_argument);
 }
 
 TEST_CASE("Inspection keeps CT out of the fit and uses depth-fastest samples")

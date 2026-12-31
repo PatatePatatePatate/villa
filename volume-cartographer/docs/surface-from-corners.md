@@ -140,6 +140,29 @@ CT readings are display values from 0 to 255. M7 uses its original 0 to
 255 scale, shown as 0 to 1. If CT has no measurable contrast, check the
 input and its registration. Omit `--ct` for an M7-only view.
 
+### Review a group of similar patches
+
+Give each proposal a separate output directory. In your file manager,
+search their common parent for `profiles.json`. Select the matches and
+drop them together into the inspector. You can open up to 128 files,
+32 MiB each and 512 MiB in total. The surface UUID distinguishes repeated
+filenames. Use **Previous** and **Next** to step through the proposals.
+The browser reads files locally and keeps only one decoded proposal for
+display. Reopening a file requires access to the original local file.
+
+For matching grid sizes the inspector shows higher priorities first. A
+priority is a relative ordering for comparable patch sizes and pitches.
+There is no pass threshold. Older files without scores remain viewable.
+A mix of grid sizes keeps input order.
+
+Select **Show weak area** to jump to a neighborhood where the fitted
+layer has poor M7 support. The command averages the fitted M7 values in
+an 11 × 11 neighborhood at each of 49 interior sample centers, clipping
+the window to the patch. It selects the lowest average, preferring the
+center in a tie. This uses full-precision samples before display rounding.
+Check the CT, the edges and neighboring sheets even if the marked point
+looks correct. A bright response can belong to a different layer.
+
 ### Inspect the result in VC3D
 
 The command prints the saved surface UUID to stderr. In the corresponding
@@ -170,6 +193,15 @@ has no approval or mesh editing operation.
 | `max_neighbor_offset_step` | Largest change in signed normal displacement between adjacent knots, in voxels. Inspect abrupt changes. |
 | `at_search_limit` | Count of knots near the ±42 voxel bound. A smaller area can help. |
 | `flags` | Heuristic warnings. An empty list cannot certify the layer. |
+| `weak_support_cell` | Suggested inspection location as **zero-based** row and column. The inspector displays one-based values. |
+| `mean_support_gap` | Mean distance to M7 support, capped at ten voxels. |
+| `rms_neighbor_offset_step` | Root mean square of row and column steps with equal weight per axis. |
+| `review_priority` | Gap times the ratio of largest to RMS step, or the gap for a flat field. Larger values come first. |
+
+A knot with fitted M7 at least 0.2 contributes zero gap. Otherwise use
+the distance along its sampling normal to the nearest integer depth
+with M7 at least 0.2, or ten voxels if none is close enough. The maximum
+step factor emphasizes abrupt changes. The ordering never moves a vertex.
 
 Review sections through both axes, including the center, weak bands and
 all four edges. Compare with adjacent windings in CT. If a sheet switch is
@@ -222,3 +254,20 @@ and legibility were not measured. Data and derived geometry stay outside the
 source tree. Credit goes to G. Angelotti et al., [Vesuvius Challenge – CT
 Scans of Herculaneum Papyri](https://scrollprize.org/data#how-to-cite), the
 mesh contributors and the M7 prediction team.
+
+### Additional comparison on two scrolls
+
+We froze the method and comparators before assessing 64 more patches
+from [Qual’s ATLAS-15k](https://huggingface.co/datasets/Qualzz20/ATLAS-15k/tree/fabd0c5496d5584a5f4c5783ee60d471198e182f/data),
+32 each on PHerc0175A and PHerc0846A. The Python fit averaged 1.854
+voxels against 4.847 for the tuned graph and 2.199 for adapted Scrollphase.
+It won on mean error in 46 and 49 of 64 comparisons respectively.
+Scrollphase had fewer distances above ten voxels (0.12% versus 0.30%).
+The references are algorithmic, with possible shared processing and
+local defects. All 64 cases were retained. All 419,904 native vertices
+were within 0.0025 voxel of the corresponding float32 Python proposals.
+
+In that group the first 12 sites by review priority contained 2,209 of
+2,268 distances above ten voxels. The mean support gap alone selected
+the same 12 sites. Both orders missed a site with a large discrepancy.
+The findings concern the selected patches, with no universal safe cutoff.
