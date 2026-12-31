@@ -107,6 +107,12 @@ add_subdirectory(VC3D)
 add_executable(vc_render_tifxyz src/vc_render_tifxyz.cpp)
 target_link_libraries(vc_render_tifxyz vc_core Boost::program_options)
 
+add_executable(vc_surface_from_corners
+    src/vc_surface_from_corners.cpp src/corners/CornerPoints.cpp
+    src/corners/CornerPhase.cpp src/corners/CornerSurface.cpp)
+target_link_libraries(vc_surface_from_corners PRIVATE
+    vc_reader::reader vc_reader::catalog vc_object_store::vc_geometry opencv_core Boost::program_options)
+
 add_executable(vc_objrefine src/ObjAlphaCompRefinement.cpp)
 target_link_libraries(vc_objrefine vc_core)
 
@@ -146,7 +152,7 @@ target_link_libraries(vc_thinning vc_core vc_reader::thinning)
 # Stable compile-coverage entry point for CI. Keep every command-line
 # executable here so the CLI shard cannot silently omit a newly added tool.
 set(VC_CLI_TARGETS
-    vc_render_tifxyz vc_objrefine vc_grow_seg_from_seed
+    vc_surface_from_corners vc_render_tifxyz vc_objrefine vc_grow_seg_from_seed
     vc_grow_seg_from_segments vc_tifxyz2obj vc_obj2tifxyz
     vc_obj2tifxyz_legacy
     vc_fiber_trace_metric vc_cache_root vc_fiber_bake_annotations vc_fiber_cache vc_winding_map vc_winding_unwrap vc_winding_stitch vc_fiber_constraints

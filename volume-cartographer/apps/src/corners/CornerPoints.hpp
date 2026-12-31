@@ -1,0 +1,17 @@
+#pragma once
+
+#include <array>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace vc::snap {
+
+// Four VC3D point IDs or collection/point pairs in chart row order.
+// Returns XYZ in level-zero voxels of the named volume. An explicit source
+// scale supplies missing metadata and must agree with any declared scale.
+[[nodiscard]] std::array<std::array<double, 3>, 4> loadCornerPoints(
+    const std::filesystem::path& input, const std::array<std::string, 4>& ids,
+    const std::string& volumeUuid, std::optional<double> sourceScale);
+
+} // namespace vc::snap
