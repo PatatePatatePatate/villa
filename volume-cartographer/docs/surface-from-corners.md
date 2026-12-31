@@ -103,6 +103,14 @@ collections. Clockwise order would swap the two bottom points.
   download can otherwise look like a region without sheet predictions.
   A corrupt chunk encountered during reading remains an error.
 
+The tool reuses decoded chunks across the coverage check, profile sampling
+and CT rendering. M7 and CT share a 128 MiB memory budget by default. This
+can save repeated decompression when a normal crosses many small chunks.
+The budget covers retained chunks only. Live samples, surfaces and other
+working memory add to peak usage. Use `--cache-mib 32` to reduce the
+budget or `--cache-mib 0` to turn off shared chunk reuse. No cache directory
+is needed. Keep both inputs unchanged until the command exits.
+
 ## Preview and save
 
 These example IDs are placeholders. Supply your own paths, catalog volume

@@ -209,7 +209,8 @@ double checkFaces(const Chart& chart, const std::vector<float>& xyz)
 } // namespace
 
 CornerVolume openCornerVolume(
-    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference)
+    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference,
+    std::shared_ptr<vcr::MemoryCache> cache)
 {
     namespace fs = std::filesystem;
     const auto root = fs::canonical(path);
@@ -223,6 +224,7 @@ CornerVolume openCornerVolume(
     }
     vcr::zarr::OpenOptions local;
     local.threads = 1;
+    local.memoryCache = std::move(cache);
     vcr::sources::Source source;
     source.id = "corner-input";
     source.axes = std::vector<std::string>{"z", "y", "x"};

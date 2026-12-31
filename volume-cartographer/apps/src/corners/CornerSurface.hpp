@@ -34,8 +34,10 @@ struct CornerVolume {
 
 // Select level zero and check known physical voxel sizes against the reference.
 // The caller is responsible for registration when the source lacks metadata.
+// Share a cache only for inputs that stay immutable throughout its lifetime.
 [[nodiscard]] CornerVolume openCornerVolume(
-    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference = nullptr);
+    const std::filesystem::path& path, const std::string& volumeUuid, const CornerVolume* reference = nullptr,
+    std::shared_ptr<vcr::MemoryCache> cache = nullptr);
 
 // Optional local review data. Only the M7 profiles enter the optimizer.
 // Each vertex owns 89 consecutive display values at offsets -44 through +44.

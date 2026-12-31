@@ -3,6 +3,7 @@
 #include "CornerSurface.hpp"
 #include "support/TempDir.hpp"
 
+#include <vc_reader/array.hpp>
 #include <vc_reader/sampling.hpp>
 #include <vc_reader/zarr_write.hpp>
 
@@ -11,6 +12,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <set>
 #include <stdexcept>
@@ -224,6 +226,31 @@ void checkReview(const CornerInspection& review, const Surface& saved, const cha
     if (alternative) checkFit(s, 1, std::string(method) == "phase" ? "path" : "phase", *alternative);
 }
 } // namespace
+
+TEST_CASE("A shared decoded cache reuses chunks without mixing M7 and CT")
+{
+    Scan f(35, 40);
+    f.options.sections = true;
+    CHECK_FALSE(f.m7.array->array->memory_cache());
+    CHECK_FALSE(f.ct.array->array->memory_cache());
+    CornerInspection before, after;
+    const auto original = f.fit(before);
+
+    auto cache = std::make_shared<vcr::MemoryCache>(8u << 20);
+    f.m7 = openCornerVolume(f.tmp.path / "m7.zarr", f.options.volumeUuid, nullptr, cache);
+    f.ct = openCornerVolume(f.tmp.path / "ct.zarr", f.options.volumeUuid, &f.m7, cache);
+    const auto cached = f.fit(after);
+    for (const auto& volume : {f.m7, f.ct}) {
+        const auto& array = *volume.array->array;
+        REQUIRE(array.memory_cache() == cache);
+        CHECK(array.stats().memory_hits.load() > 0);
+        CHECK(array.stats().disk_hits.load() == 1);
+    }
+    CHECK(cached.xyz() == original.xyz());
+    CHECK(after.m7 == before.m7);
+    CHECK(after.ct == before.ct);
+    CHECK(after.sections == before.sections);
+}
 
 TEST_CASE("CT sections preserve the rectangular phase surface, review and native intensities")
 {

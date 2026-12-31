@@ -10,8 +10,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -75,6 +78,7 @@ int main(int argc, char** argv)
     std::vector<std::string> selected;
     vc::snap::CornerOptions options;
     bool dryRun = false, guideGrid = false;
+    int cacheMiB;
     po::options_description help(
         "Propose one unreviewed surface from ordered VC3D points on the same sheet");
     help.add_options()
@@ -93,6 +97,8 @@ int main(int argc, char** argv)
         ("m7", po::value(&m7)->required(), "Local registered uint8 ZYX M7 store root (level zero)")
         ("rows", po::value<int>(), "Knot rows (21 to 181). Default uses the mean side length")
         ("cols", po::value<int>(), "Knot columns (21 to 181). Default uses the mean side length")
+        ("cache-mib", po::value(&cacheMiB)->default_value(128),
+            "Shared decoded M7 and CT chunk budget in MiB (0 disables reuse)")
         ("allow-sparse", po::bool_switch(&options.allowSparse), "Treat absent M7 chunks as intentional Zarr fill")
         ("output,o", po::value(&output), "New tifxyz directory outside the M7 array")
         ("review", po::value(&review), "New local directory for proposal.tifxyz and profiles.json")
@@ -107,6 +113,8 @@ int main(int argc, char** argv)
             return 0;
         }
         po::notify(args);
+        if (cacheMiB < 0 || std::size_t(cacheMiB) > (std::numeric_limits<std::size_t>::max() >> 20))
+            throw std::invalid_argument("expected a nonnegative --cache-mib that fits in memory size units");
         if (guideGrid && selected.size() != 9) throw std::invalid_argument("specify nine ordered --ids with --guide-grid");
         if (!guideGrid && selected.size() != 4) throw std::invalid_argument("specify four ordered --ids");
         if (!fs::is_directory(m7)) throw std::invalid_argument("expected a local M7 array directory");
@@ -134,14 +142,19 @@ int main(int argc, char** argv)
         if (args.count("source-scale")) scale = args.at("source-scale").as<double>();
         if (args.count("rows")) options.rows = args.at("rows").as<int>();
         if (args.count("cols")) options.cols = args.at("cols").as<int>();
-        vcr::cache::ProcessCacheSettings cache;
-        cache.memoryBytes = 256u << 20;
-        vcr::cache::configureProcessCaches(cache);
+        // Both immutable inputs share one decoded-chunk budget for this invocation.
+        std::shared_ptr<vcr::MemoryCache> cache;
+        if (cacheMiB) {
+            vcr::cache::ProcessCacheSettings settings;
+            settings.memoryBytes = std::size_t(cacheMiB) << 20;
+            vcr::cache::configureProcessCaches(settings);
+            cache = vcr::cache::processMemoryCache();
+        }
         vc::snap::CornerInspection profile;
         const auto fit = [&](const auto& anchors, auto solve) {
-            const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid);
+            const auto volume = vc::snap::openCornerVolume(m7, options.volumeUuid, nullptr, cache);
             const auto scan = ct.empty() ? vc::snap::CornerVolume{}
-                                         : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume);
+                                         : vc::snap::openCornerVolume(ct, options.volumeUuid, &volume, cache);
             auto result = solve(anchors, *volume.array, options, review.empty() ? nullptr : &profile, scan.array.get());
             result.metadata().extra["corner_fit"]["anchors_xyz_level0"] = anchors;
             return result;
