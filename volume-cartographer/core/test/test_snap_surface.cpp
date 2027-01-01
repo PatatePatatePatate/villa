@@ -1125,3 +1125,170 @@ TEST_CASE("Zero-step ties can require the full chart")
     CHECK(s.erasePin(0, 64).changed == width);
     CHECK(s.labels() == s.baseLabels());
 }
+
+TEST_CASE("Guide changes on a prediction volume match a full cut after every request")
+{
+    TempDir tmp("guide_prefix");
+    constexpr int Z = 40, Y = 40, X = 40, H = 17, W = 19, K = 9;
+    std::mt19937 gen(7);
+    std::vector<uint8_t> vox(Z * Y * X);
+    for (auto& v : vox)
+        v = static_cast<uint8_t>(gen() & 255);
+    auto opened = createSyntheticZarr(tmp.path / "ridge.zarr", Z, Y, X, vox);
+    const auto level = vcr::zarr::gridLevel(opened, {});
+    SnapOptions o;
+    o.tile_size = 0;
+    o.search_radius = 4;
+    o.sample_order = 0;
+    o.signal_sigma = o.anchor_weight = 0;
+    o.subvoxel = false;
+    auto flat = makeFlatSurface(H, W, 18);
+    const auto nf = computeConsistentNormals(flat);
+    std::vector<float> q(H * W * K);
+    for (int r = 0; r < H; ++r) {
+        for (int c = 0; c < W; ++c) {
+            REQUIRE(std::abs(nf.normals(r, c)[2]) == 1.0f);
+            for (int d = -4; d <= 4; ++d) {
+                const int z = 18 + d * static_cast<int>(nf.normals(r, c)[2]);
+                q[(r * W + c) * K + d + 4] = -float(vox[(z * Y + r + 10) * X + c + 10]) / 255.0f;
+            }
+        }
+    }
+    cv::Mat_<uint8_t> permanent(H, W, uint8_t(0));
+    permanent(0, 0) = 1;
+    std::vector<int32_t> pins(H * W, -1);
+    pins[0] = 4;
+    GridSolveOptions grid;
+    grid.tile_size = 0;
+    auto fresh = [&] {
+        return solveOptimalSurfaceGrid(H, W, K, q.data(), nf.valid.ptr(), grid, pins.data());
+    };
+    auto previous = fresh();
+    using vc::snap::SnapGuide;
+    const std::vector<SnapGuide> script = {
+        {7, 8, 3}, {12, 14, -4}, {7, 8, -1}, {12, 14, -4},
+        {7, 8, std::nullopt}, {2, 4, 0}, {12, 14, std::nullopt}, {2, 4, std::nullopt}};
+    std::vector<SnapGuide> prefix;
+    for (const auto& g : script) {
+        const int at = g.row * W + g.column;
+        pins[at] = g.offset ? 4 + *g.offset : -1;
+        prefix.push_back(g);
+        const auto expected = fresh();
+        auto surf = makeFlatSurface(H, W, 18);
+        cv::Mat_<float> shifts;
+        auto out = snapSurfaceWithGuides(surf, level, o, prefix, &permanent, &shifts);
+        REQUIRE(out.steps.size() == prefix.size());
+        const auto& step = out.steps.back();
+        CHECK(step.before == previous[at] - 4);
+        CHECK(step.after == expected[at] - 4);
+        int changed = 0;
+        for (int i = 0; i < H * W; ++i) {
+            changed += expected[i] != previous[i];
+            CHECK(shifts(i / W, i % W) == float(expected[i] - 4));
+        }
+        CHECK(step.update.changed == changed);
+        CHECK(out.surface.snapped_vertices == H * W);
+        previous = expected;
+    }
+}
+
+TEST_CASE("Pinned normal offsets use sampling steps and erasing a guide restores refinement")
+{
+    TempDir tmp("guide_subvoxel");
+    constexpr int S = 40;
+    std::vector<uint8_t> vox(S * S * S);
+    for (int z = 0; z < S; ++z) {
+        const auto value = z == 18 ? 220 : (z == 19 ? 165 : 30);
+        std::fill_n(vox.begin() + z * S * S, S * S, value);
+    }
+    auto opened = createSyntheticZarr(tmp.path / "vol.zarr", S, S, S, vox);
+    const auto level = vcr::zarr::gridLevel(opened, {});
+    using vc::snap::SnapGuide;
+    SnapOptions o;
+    o.tile_size = 0;
+    o.max_step_delta = 2;
+    o.search_radius = 3;
+    o.step = 0.5f;
+    cv::Mat_<uint8_t> bigger(11, 16, uint8_t(0));
+    cv::Mat_<uint8_t> mask = bigger(cv::Rect(2, 0, 11, 11));
+    mask(0, 0) = 1;
+    mask(7, 7) = 1;
+    mask(2, 8) = 1;  // Permanent masks on holes are ignored like ordinary snaps.
+    for (auto mode : {SnapMode::Prediction, SnapMode::CtPeak, SnapMode::CtRecto}) {
+        o.mode = mode;
+        auto make = [] {
+            auto a = makeFlatSurface(11, 11, 17.8f);
+            (*a.rawPointsPtr())(2, 8) = cv::Vec3f(-1, -1, -1);
+            return QuadSurface(a.rawPointsPtr()->clone(), cv::Vec2f(1.0f, 1.0f));
+        };
+        auto guided = make();
+        const auto field = computeConsistentNormals(guided);
+        auto orig = guided.rawPointsPtr()->clone();
+        cv::Mat_<float> shifts;
+        const std::vector<SnapGuide> script = {{4, 4, 3}, {9, 2, -2}};
+        const auto res = snapSurfaceWithGuides(guided, level, o, script, &mask, &shifts);
+        REQUIRE(res.steps.size() == 2);
+        CHECK(shifts(4, 4) == 1.5f);
+        CHECK(shifts(9, 2) == -1.0f);
+        CHECK(shifts(7, 7) == 0.0f);
+        CHECK((*guided.rawPointsPtr())(4, 4) == orig(4, 4) + 1.5f * field.normals(4, 4));
+
+        auto expected = make();
+        auto edited = make();
+        cv::Mat_<float> exact;
+        auto a = snapSurface(expected, level, o, &mask, &exact);
+        auto b = snapSurfaceWithGuides(edited, level, o, {{4, 4, 3}, {4, 4, std::nullopt}}, &mask, &shifts);
+        a.elapsed_seconds = b.surface.elapsed_seconds = 0.0;
+        CHECK(nlohmann::json::to_cbor(a.toJson()) == nlohmann::json::to_cbor(b.surface.toJson()));
+        CHECK(cv::norm(exact, shifts, cv::NORM_INF) == 0.0);
+        CHECK(cv::norm(*expected.rawPointsPtr(), *edited.rawPointsPtr(), cv::NORM_INF) == 0.0);
+        if (mode == SnapMode::Prediction)
+            CHECK(exact(4, 4) != 0.0f);
+    }
+}
+
+TEST_CASE("A rejected guide script leaves points and prior shift output alone")
+{
+    TempDir tmp("guide_invalid");
+    constexpr int S = 32;
+    auto opened = createSyntheticZarr(tmp.path / "vol.zarr", S, S, S, std::vector<uint8_t>(S * S * S, 23));
+    const auto level = vcr::zarr::gridLevel(opened, {});
+    auto surf = makeFlatSurface(10, 10, 15);
+    (*surf.rawPointsPtr())(4, 3) = cv::Vec3f(-1, -1, -1);
+    const auto orig = surf.rawPointsPtr()->clone();
+    cv::Mat_<uint8_t> mask(10, 10, uint8_t(0));
+    mask(1, 1) = 1;
+    SnapOptions o;
+    o.tile_size = 0;
+    o.search_radius = 4;
+    using vc::snap::SnapGuide;
+    auto reject = [&](const std::vector<SnapGuide>& edits) {
+        cv::Mat_<float> shifts(1, 1, 13.0f);
+        auto apply = [&] { return snapSurfaceWithGuides(surf, level, o, edits, &mask, &shifts); };
+        CHECK_THROWS_AS(apply(), std::invalid_argument);
+        CHECK(cv::norm(orig, *surf.rawPointsPtr(), cv::NORM_INF) == 0.0);
+        CHECK(shifts.total() == 1);
+        CHECK(shifts(0, 0) == 13.0f);
+    };
+    QuadSurface empty;
+    auto bad = [&] { return snapSurfaceWithGuides(empty, level, o, {{1, 2, 0}}); };
+    CHECK_THROWS_AS(bad(), std::invalid_argument);
+    reject({});
+    reject({{2, -1, 0}});
+    reject({{10, 1, 3}});
+    reject({{1, 1, std::nullopt}});
+    reject({{4, 3, 0}});
+    reject({{2, 5, std::numeric_limits<int>::max()}});
+    reject({{5, 6, 4}, {5, 7, -4}});
+    o.greedy_baseline = true;
+    reject({{2, 5, 0}});
+    o.greedy_baseline = false;
+    o.tile_size = 192;
+    reject({{2, 5, 0}});
+    o.tile_size = 0;
+    o.step = 0.00001f;
+    reject({{2, 5, 0}});
+    o.step = 1.0f;
+    surf.setComponents({{0, 5}, {5, 10}});
+    reject({{2, 5, 0}});
+}

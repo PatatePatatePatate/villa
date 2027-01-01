@@ -11,14 +11,17 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdint>
 #include <optional>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace po = boost::program_options;
 
@@ -68,6 +71,77 @@ int detectVolumeBaseLevel(const Volume& volume, const std::string& location)
     return 0;
 }
 
+// A report must not replace a channel or metadata file. Check once before
+// saving, then again with actual output directories for filesystem aliases.
+void validateReport(const std::filesystem::path& report,
+                    const std::vector<std::string>& directories)
+{
+    namespace fs = std::filesystem;
+    if (report.empty()) {
+        return;
+    }
+    if (fs::is_symlink(report) || (fs::exists(report) && !fs::is_regular_file(report))) {
+        throw std::invalid_argument("Report must be a regular file");
+    }
+    const auto target = fs::weakly_canonical(fs::absolute(report));
+    for (const auto& dir : directories) {
+        if (dir.empty() || dir.find("://") != std::string::npos) {
+            continue;
+        }
+        const auto root = fs::weakly_canonical(fs::absolute(dir));
+        auto p = target;
+        for (;;) {
+            if (p == root || (fs::exists(root) && fs::exists(p) && fs::equivalent(p, root))) {
+                throw std::invalid_argument("Report must be outside surface and volume directories");
+            }
+            if (p == p.root_path()) {
+                break;
+            }
+            p = p.parent_path();
+        }
+    }
+}
+
+// Deliberately use triples. JSON null erases a constraint, while zero
+// pins the original vertex. Reject nonintegers and out-of-range values
+// before converting, including unsigned values that would wrap to int.
+std::vector<vc::snap::SnapGuide> readGuides(const std::string& path)
+{
+    std::ifstream input(path);
+    if (!input) {
+        throw std::runtime_error("Cannot open guide script: " + path);
+    }
+    const auto doc = nlohmann::json::parse(input);
+    if (!doc.is_array() || doc.empty()) {
+        throw std::invalid_argument("Guide script must be a nonempty JSON array");
+    }
+    auto integer = [](const nlohmann::json& v) {
+        if (v.is_number_unsigned()) {
+            if (v.get<std::uint64_t>() <= std::numeric_limits<int>::max()) {
+                return v.get<int>();
+            }
+        } else if (v.is_number_integer()) {
+            const auto x = v.get<std::int64_t>();
+            if (x >= std::numeric_limits<int>::min() && x <= std::numeric_limits<int>::max()) {
+                return static_cast<int>(x);
+            }
+        }
+        throw std::invalid_argument("Guide values must be representable integers");
+    };
+    std::vector<vc::snap::SnapGuide> result;
+    result.reserve(doc.size());
+    for (const auto& a : doc) {
+        if (!a.is_array() || a.size() != 3) {
+            throw std::invalid_argument("Expected [row, column, signed steps or null] per guide");
+        }
+        result.push_back({integer(a[0]), integer(a[1]), std::nullopt});
+        if (!a[2].is_null()) {
+            result.back().offset = integer(a[2]);
+        }
+    }
+    return result;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -77,6 +151,7 @@ int main(int argc, char* argv[])
     std::string volume_path;
     std::string mode_str = "prediction";
     std::string report_path;
+    std::string guide_path;
     int level_idx = 0;
     int volume_base_level = -1;
     float search_radius = 10.0f;
@@ -134,6 +209,8 @@ int main(int argc, char* argv[])
             "Tile overlap halo in vertices (default: 32)")
         ("threads", po::value<int>(&threads)->default_value(0),
             "OpenMP thread count (0 = default)")
+        ("guide-script", po::value<std::string>(&guide_path),
+            "JSON array of [row, column, signed steps or null] updates on one global cut (--tile-size 0)")
         ("report", po::value<std::string>(&report_path),
             "Write JSON metrics report to this path")
         ("dry-run", po::bool_switch(&dry_run),
@@ -183,6 +260,19 @@ int main(int argc, char* argv[])
     options.greedy_baseline = greedy_baseline;
 
     try {
+        std::vector<vc::snap::SnapGuide> guides;
+        if (vm.count("guide-script")) {
+            if (tile_size != 0 || greedy_baseline) {
+                throw std::invalid_argument("--guide-script requires --tile-size 0 and graph cut");
+            }
+            guides = readGuides(guide_path);
+            if (!report_path.empty() && std::filesystem::exists(report_path) &&
+                std::filesystem::equivalent(report_path, guide_path)) {
+                throw std::invalid_argument("Refusing to overwrite the guide script with the report");
+            }
+        }
+        const std::vector<std::string> data_paths{input_path, volume_path, output_path};
+        validateReport(report_path, data_paths);
         constexpr std::size_t kCacheBytes = 2ull * 1024ull * 1024ull * 1024ull;
         vcr::cache::configureProcessCaches({.memoryBytes = kCacheBytes});
 
@@ -202,7 +292,15 @@ int main(int argc, char* argv[])
         std::cout << "Volume: " << volume_path << " level " << level_idx << " (volume base level "
                   << volume_base_level << ", dtype " << source.meta.dtype << ")\n";
 
-        const vc::snap::SnapReport report = vc::snap::snapSurface(surface, source, working, options);
+        vc::snap::GuidedSnapReport result;
+        if (guides.empty()) {
+            result.surface = vc::snap::snapSurface(surface, source, working, options);
+        } else {
+            const auto level = vcr::zarr::gridLevel(source, working);
+            result = vc::snap::snapSurfaceWithGuides(surface, level, options, guides);
+            std::cout << "Applied " << result.steps.size() << " guide operations\n";
+        }
+        const auto& report = result.surface;
 
         std::cout << std::fixed << std::setprecision(4)
                   << "vc_snap_surface (" << vc::snap::snapModeName(options.mode)
@@ -226,6 +324,7 @@ int main(int argc, char* argv[])
 
         if (!report_path.empty()) {
             const std::filesystem::path rp(report_path);
+            validateReport(rp, data_paths);
             if (!rp.parent_path().empty()) {
                 std::filesystem::create_directories(rp.parent_path());
             }
@@ -245,13 +344,18 @@ int main(int argc, char* argv[])
             j["signal_sigma"] = options.signal_sigma;
             j["subvoxel"] = options.subvoxel;
             j["tile_size"] = options.tile_size;
-
-            std::ofstream ofs(rp);
-            if (!ofs) {
-                std::cerr << "Error: cannot open report file for writing: " << report_path << "\n";
-                return EXIT_FAILURE;
+            for (std::size_t i = 0; i < result.steps.size(); ++i) {
+                const auto& s = result.steps[i];
+                const auto& g = guides[i];
+                j["guide_steps"].push_back({
+                    {"row", g.row}, {"column", g.column},
+                    {"requested", g.offset ? nlohmann::json(*g.offset) : nlohmann::json(nullptr)},
+                    {"before", s.before}, {"after", s.after}, {"changed", s.update.changed},
+                    {"solves", s.update.solves}, {"last_area", s.update.lastArea},
+                    {"used_full_grid", s.update.usedFullGrid}});
             }
-            ofs << j.dump(2) << "\n";
+
+            vcr::zarr::atomicWrite(rp, j.dump(2) + "\n");
         }
 
         if (in_place) {

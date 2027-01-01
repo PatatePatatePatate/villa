@@ -1,4 +1,5 @@
 #include "vc/core/util/SnapSurface.hpp"
+#include "vc/core/util/SurfaceGuideCache.hpp"
 
 #ifdef VC_SNAP_COMPACT_CUT
 #include "CompactSurfaceCut.hpp"
@@ -1042,12 +1043,15 @@ SnapReport snapSurface(
     return snapSurface(surface, level, options, pinned_mask, shifts_out);
 }
 
-SnapReport snapSurface(
+namespace {
+SnapReport snapSurfaceImpl(
     QuadSurface& surface,
     const vcr::grid::Level& level,
     const SnapOptions& options,
     const cv::Mat_<uint8_t>* pinned_mask,
-    cv::Mat_<float>* shifts_out)
+    cv::Mat_<float>* shifts_out,
+    const std::vector<SnapGuide>& guides,
+    std::vector<SnapGuideStep>* trace)
 {
     const auto t_start = std::chrono::steady_clock::now();
 
@@ -1065,9 +1069,44 @@ SnapReport snapSurface(
     }
 
     cv::Mat_<cv::Vec3f>* pts = surface.rawPointsPtr();
+    if (!pts) {
+        throw std::invalid_argument("Surface has no points");
+    }
     const int H = pts->rows;
     const int W = pts->cols;
     const std::size_t total_px = static_cast<std::size_t>(H) * static_cast<std::size_t>(W);
+
+    const bool guided = trace != nullptr;
+    if (guided) {
+        if (guides.empty() || !total_px || options.tile_size != 0 || options.greedy_baseline) {
+            throw std::invalid_argument("Guides need a nonempty surface and script with global graph cut");
+        }
+        if (!std::isfinite(options.step) || !std::isfinite(options.search_radius) ||
+            double(options.search_radius) / options.step + 1e-5 >= 64 ||
+            !std::isfinite(options.signal_sigma) || options.signal_sigma < 0 ||
+            std::ceil(3.0 * options.signal_sigma) > 46340 ||
+            !std::isfinite(options.anchor_weight) || !std::isfinite(options.smooth_weight) ||
+            options.smooth_weight < 0 || options.smooth_weight > 6.5535f) {
+            throw std::invalid_argument("Invalid guide parameters or more than 127 layers");
+        }
+        if (pinned_mask && (pinned_mask->rows != H || pinned_mask->cols != W)) {
+            throw std::invalid_argument("Guide mask must match the input surface");
+        }
+        for (int c = 1; c < W; ++c) {
+            if (!sameComponent(c - 1, c, surface.components())) {
+                throw std::invalid_argument("Guide cache requires one column component");
+            }
+        }
+    }
+
+    const int half_steps = (options.search_radius > 0.0f)
+        ? static_cast<int>(std::floor(double(options.search_radius) / double(options.step) + 1e-5))
+        : 0;
+    const int K = 2 * half_steps + 1;
+    const int k0 = half_steps;
+    if (guided && total_px > 60000000u / K) {
+        throw std::invalid_argument("Guide cache exceeds 60 million samples");
+    }
 
     cv::Mat_<float> shifts(H, W, 0.0f);
     if (shifts_out != nullptr) {
@@ -1084,15 +1123,22 @@ SnapReport snapSurface(
     const uint8_t* valid_mask = nf.valid.ptr();
     report.valid_vertices = cv::countNonZero(nf.valid);
     if (report.valid_vertices == 0) {
+        if (guided) {
+            throw std::invalid_argument("No valid guide vertices");
+        }
         report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         return report;
     }
 
-    const int half_steps = (options.search_radius > 0.0f)
-        ? static_cast<int>(std::floor(double(options.search_radius) / double(options.step) + 1e-5))
-        : 0;
-    const int K = 2 * half_steps + 1;
-    const int k0 = half_steps;
+    if (guided) {
+        for (const auto& g : guides) {
+            if (g.row < 0 || g.row >= H || g.column < 0 || g.column >= W ||
+                !nf.valid(g.row, g.column) || (pinned_mask && (*pinned_mask)(g.row, g.column)) ||
+                (g.offset && (*g.offset < -k0 || *g.offset > k0))) {
+                throw std::invalid_argument("Invalid guide coordinate or offset, masked or permanent vertex");
+            }
+        }
+    }
     std::vector<float> offsets(static_cast<std::size_t>(K), 0.0f);
     for (int k = 0; k < K; ++k) {
         offsets[static_cast<std::size_t>(k)] = static_cast<float>(k - k0) * options.step;
@@ -1193,7 +1239,7 @@ SnapReport snapSurface(
         pinned_layers.assign(total_px, -1);
         for (int r = 0; r < H; ++r) {
             for (int c = 0; c < W; ++c) {
-                if ((*pinned_mask)(r, c) != 0) {
+                if ((*pinned_mask)(r, c) != 0 && (!guided || nf.valid(r, c))) {
                     pinned_layers[static_cast<std::size_t>(r) * W + c] = k0;
                 }
             }
@@ -1208,8 +1254,29 @@ SnapReport snapSurface(
     solve_opts.tile_overlap = options.tile_overlap;
     solve_opts.greedy_baseline = options.greedy_baseline;
 
-    const std::vector<int32_t> best_layers = solveOptimalSurfaceGrid(
-        H, W, K, unary_costs.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
+    std::vector<int32_t> best_layers;
+    if (guided) {
+        if (pinned_layers.empty()) {
+            pinned_layers.assign(total_px, -1);
+        }
+        SurfaceGuideCache cache(H, W, K, std::move(unary_costs),
+                                {valid_mask, valid_mask + total_px}, pinned_layers,
+                                options.max_step_delta, options.smooth_weight);
+        trace->reserve(guides.size());
+        for (const auto& g : guides) {
+            const auto idx = std::size_t(g.row) * W + g.column;
+            const int before = cache.labels()[idx] - k0;
+            const auto update = g.offset ? cache.setPin(g.row, g.column, k0 + *g.offset)
+                                         : cache.erasePin(g.row, g.column);
+            trace->push_back({before, cache.labels()[idx] - k0, update});
+            pinned_layers[idx] = cache.pin(g.row, g.column);
+        }
+        best_layers = cache.labels();
+        pinned_ptr = pinned_layers.data();
+    } else {
+        best_layers = solveOptimalSurfaceGrid(
+            H, W, K, unary_costs.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
+    }
 
     std::vector<float> abs_shifts;
     abs_shifts.reserve(report.valid_vertices);
@@ -1327,6 +1394,35 @@ SnapReport snapSurface(
     surface.invalidateCache();
     report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
     return report;
+}
+
+}  // namespace
+
+SnapReport snapSurface(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    return snapSurfaceImpl(surface, level, options, pinned_mask, shifts_out, {}, nullptr);
+}
+
+GuidedSnapReport snapSurfaceWithGuides(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options,
+    const std::vector<SnapGuide>& guides,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    GuidedSnapReport result;
+    cv::Mat_<float> shifts;
+    result.surface = snapSurfaceImpl(surface, level, options, pinned_mask, &shifts, guides, &result.steps);
+    if (shifts_out) {
+        *shifts_out = std::move(shifts);
+    }
+    return result;
 }
 
 }  // namespace vc::snap

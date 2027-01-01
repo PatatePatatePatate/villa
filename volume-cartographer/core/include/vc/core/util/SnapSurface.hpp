@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vc/core/util/QuadSurface.hpp"
+#include "vc/core/util/SurfaceGridSession.hpp"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
@@ -9,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,6 +119,37 @@ struct ConsistentNormalField {
     QuadSurface& surface,
     const vcr::grid::Level& level,
     const SnapOptions& options = {},
+    const cv::Mat_<uint8_t>* pinned_mask = nullptr,
+    cv::Mat_<float>* shifts_out = nullptr);
+
+// Signed offset in sampling steps along the ORIGINAL oriented normal.
+// nullopt erases the extra constraint. A zero offset is a hard center pin.
+struct SnapGuide {
+    int row;
+    int column;
+    std::optional<int> offset;
+};
+
+struct SnapGuideStep {
+    int before;  // Signed discrete offset at this vertex before the request.
+    int after;   // Signed discrete offset at this vertex after the request.
+    SurfacePinUpdate update;
+};
+
+struct GuidedSnapReport {
+    SnapReport surface;
+    std::vector<SnapGuideStep> steps;
+};
+
+// Apply a nonempty sequence on one fixed, unsplit, untiled graph. Report
+// the effect of every change and render only the final surface. Existing
+// center pins cannot be edited. All active pins bypass subvoxel refinement.
+// Invalid or infeasible edits leave surface geometry and shifts unchanged.
+[[nodiscard]] GuidedSnapReport snapSurfaceWithGuides(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options,
+    const std::vector<SnapGuide>& guides,
     const cv::Mat_<uint8_t>* pinned_mask = nullptr,
     cv::Mat_<float>* shifts_out = nullptr);
 
