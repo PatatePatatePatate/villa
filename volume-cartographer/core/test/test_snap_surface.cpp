@@ -3,6 +3,7 @@
 
 #include "vc/core/util/QuadSurface.hpp"
 #include "vc/core/util/SnapSurface.hpp"
+#include "vc/core/util/SurfaceGridSession.hpp"
 
 #include <vc_reader/zarr.hpp>
 #include <vc_reader/zarr_write.hpp>
@@ -922,4 +923,92 @@ TEST_CASE("A long zero-step path can carry flow without recursion")
     const auto out = vc::snap::solveOptimalSurfaceGrid(
         1, width, 2, costs.data(), valid.data(), opts, pins.data());
     CHECK(out == std::vector<int32_t>(width, 1));
+}
+
+TEST_CASE("A certified update discards disjoint changes induced by the artificial boundary")
+{
+    // One sparse row, with the first four pixels valid. The local 3-vertex
+    // solve may change the right endpoint, even though the full solve cannot.
+    constexpr int w = 33;
+    std::vector<uint8_t> valid(w, 0);
+    std::fill_n(valid.begin(), 4, 1);
+    for (int initial : {0, 1}) {
+        std::vector<float> costs(w * 2, 0.0f);
+        if (initial == 1) {
+            for (int i = 0; i < 4; ++i) costs[2*i] = 1;
+        }
+        vc::snap::SurfaceGridSession s(1, w, 2, costs, valid, {}, 1, 0);
+        const auto info = s.addPin(0, 0, 1 - initial, 2, 1);
+        CHECK_FALSE(info.usedFullGrid);
+        CHECK(info.solves == 1);
+        CHECK(info.lastArea == 3);
+        CHECK(info.changed == 1);
+        std::vector<int32_t> expected(w, -1);
+        std::fill_n(expected.begin(), 4, initial);
+        expected[0] = 1 - initial;
+        CHECK(s.labels() == expected);
+    }
+}
+
+TEST_CASE("An inconclusive crop grows or returns to the full graph")
+{
+    constexpr int w = 9;
+    vc::snap::SurfaceGridSession s(1, w, 2, std::vector<float>(2*w, 0.0f),
+                                   std::vector<uint8_t>(w, 1));
+    CHECK(s.labels() == std::vector<int32_t>(w, 0));
+    const auto info = s.addPin(0, 0, 1, 1, 2);
+    CHECK(info.usedFullGrid);
+    CHECK(info.solves == 3);
+    CHECK(info.changed == w);
+    CHECK(s.labels() == std::vector<int32_t>(w, 1));
+    CHECK(s.addPin(0, 5, 1).solves == 0);
+    CHECK(s.pins()[5] == 1);
+    CHECK_THROWS_AS(s.addPin(0, 5, 0), std::invalid_argument);
+    CHECK(s.pins()[5] == 1);
+}
+
+TEST_CASE("A guide follows valid paths and never crosses a mask gap")
+{
+    const std::vector<uint8_t> valid{1,0,1, 1,0,1, 1,1,1};
+    std::vector<int32_t> pins(9, -1);
+    pins[2] = 0;
+    vc::snap::SurfaceGridSession s(3, 3, 7, std::vector<float>(9*7, 0), valid, pins);
+    s.addPin(0, 0, 6, 1);
+    const std::vector<int32_t> expected{6,-1,0, 5,-1,1, 4,3,2};
+    CHECK(s.labels() == expected);
+    CHECK_THROWS_AS(s.addPin(1, 1, 0), std::invalid_argument);
+    CHECK(s.labels() == expected);
+}
+
+TEST_CASE("Failed updates leave labels and pins untouched")
+{
+    std::vector<int32_t> pins(5, -1);
+    pins.back() = 0;
+    vc::snap::SurfaceGridSession s(1, 5, 2, std::vector<float>(10, 0.0f),
+                                   std::vector<uint8_t>(5, 1), pins, 0);
+    const auto before = s.labels();
+    CHECK_THROWS_AS(s.addPin(0, 0, 1, 1, 1), std::invalid_argument);
+    CHECK_THROWS_AS(s.addPin(0, 0, 1, 1, 0), std::invalid_argument);
+    CHECK_THROWS_AS(s.addPin(1, 0, 1), std::invalid_argument);
+    CHECK_THROWS_AS(s.addPin(0, 3, 2), std::invalid_argument);
+    CHECK(s.labels() == before);
+    CHECK(s.pins() == pins);
+}
+
+TEST_CASE("Successive local pins equal repeated global minimization")
+{
+    constexpr int h = 13, w = 15, k = 5;
+    std::vector<float> costs(h*w*k, 1);
+    for (int i = 0; i < h*w; ++i) costs[i*k+2] = 0;
+    std::vector<uint8_t> valid(h*w, 1);
+    vc::snap::SurfaceGridSession s(h, w, k, costs, valid);
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    for (const auto& [i,t] : std::vector<std::pair<int,int>>{
+             {6*w+7,4}, {1*w+1,0}, {8*w+12,1}, {2*w+9,3}}) {
+        const auto edit = s.addPin(i/w, i%w, t, 4);
+        if (i == 6*w + 7) CHECK_FALSE(edit.usedFullGrid);
+        CHECK(s.labels() == vc::snap::solveOptimalSurfaceGrid(
+            h, w, k, costs.data(), valid.data(), opts, s.pins().data()));
+    }
 }
