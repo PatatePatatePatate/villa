@@ -74,7 +74,8 @@ rules. The quantization remains unchanged.
    disagreements recover the original absolute difference up to a constant
    for disjoint intervals.
 3. Store residual capacities on a fixed lattice instead of explicit edge
-   lists. Bound the total finite capacity before choosing a storage width.
+   lists. Bound the initial supply and the range of a single finite counter
+   before choosing a storage width.
    Reverse the graph and exchange the terminals. Reverse reachability from the
    sink at the end of preflow gives the smallest possible sink side. In the
    original orientation this is the smallest source side, exactly the
@@ -86,30 +87,87 @@ the same input pins, seam pins, retry rules and final step repair. The tiled
 result remains an approximation to a global cut. Compare backends with the
 **same** tile settings. Greedy selection bypasses both solvers.
 
+## Storage and traversal
+
+* A lateral pair has constant total residual capacity twice the quantized
+  smoothness charge. Store its leftward or upward-row value once and obtain
+  the opposite value by subtraction. Each free threshold needs seven counters.
+* If the bound on finite initial counters and twice the smoothness charge
+  are both below 65,535, a short counter stores small values and reserves
+  that code for an exact sparse value. An exhausted table, a threatened excess overflow or saturation of
+  a hard direction abandons this attempt. Rebuild on the same intervals with
+  32- or 64-bit counters using the finite-capacity bound. Only a successful
+  solve publishes final labels.
+* Thresholds at like depths in eight nearby columns are laid out together
+  when padding costs at most one eighth of the unpadded lattice. Otherwise
+  each column is contiguous. A padded slot has no edges or excess.
+* With a unit step bound and intact hard arcs, reverse reachability in each
+  column is a prefix. A reverse move to a lower level in that column is
+  always possible. A reached top at level k can reach at least k−1 in a
+  neighboring column when that threshold is free. Propagated upper endpoints
+  differ by at most one, so only moves from the top and the level immediately
+  below it can extend the neighbor farther. The search queues each prefix
+  increase. Larger step bounds, zero steps and depleted hard arcs use the
+  full reverse search.
+* Treating descent inside the column as free gives a lower bound on
+  residual distance. Every residual edge still satisfies h(u) ≤ h(v) + 1.
+  Taking the maximum with previously valid heights preserves this condition.
+  A gap can defer a reachable vertex. Preserve the lower bound at that
+  height until the next search establishes reachability. Only a fresh
+  reverse search with no reachable positive excess ends the solve.
+
 ## Performance envelope
 
-One illustrative Release measurement used Clang 23 on an Apple M2, the
-native reader and four M7 development patches, two each from PHerc0139 and
-PHerc0814. Each geometry was sampled at all three settings below, once per
-backend in a fresh process, with execution order balanced within each setting.
-The 201² seeds use the same physical spans at higher sampling density.
-OpenCV and the reader were set to one worker. All 214,092 XYZ triplets and
-shifts, and all 12 deterministic reports, matched byte for byte.
+One development benchmark used Clang 23 on an Apple M2, the native reader
+and four M7 patches, two each from PHerc0139 and PHerc0814. Each patch was
+sampled at all three settings below. The 201² seeds use the same physical
+spans at higher sampling density. OpenCV and the reader used one worker.
+Each implementation ran three times per case in fresh processes. Order was
+balanced within each setting and rotated across trials. The table compares
+the default build with the opt-in build on the same input. A third arm used
+the preceding compact implementation.
+All 214,092 XYZ triplets and shifts, and all 12 deterministic reports,
+matched byte for byte on every trial.
 
-| Side, radius, step bound | Reference CPU seconds | Compact CPU seconds | CPU ratio | Mean peak MiB, reference → compact |
+| Side, radius, step bound | Default CPU seconds | Compact CPU seconds | CPU ratio | Mean peak MiB, default → compact |
 |---|---:|---:|---:|---:|
-| 81, 10, 1 | 1.689 (0.514 / 1.773 / 2.697) | 0.387 (0.258 / 0.380 / 0.527) | 4.37× | 136.2 → 59.0 |
-| 81, 42, 2 | 19.364 (9.546 / 17.243 / 33.422) | 1.520 (1.203 / 1.480 / 1.916) | 12.74× | 399.1 → 113.4 |
-| 201, 10, 1 | 36.147 (3.980 / 35.921 / 68.767) | 3.317 (1.236 / 3.630 / 4.770) | 10.90× | 545.7 → 119.4 |
+| 81, 10, 1 | 1.959 (0.374 / 1.928 / 3.538) | 0.288 (0.169 / 0.259 / 0.447) | 6.79× | 138.3 → 64.7 |
+| 81, 42, 2 | 22.995 (5.625 / 19.485 / 45.749) | 0.928 (0.412 / 0.885 / 1.511) | 24.78× | 400.5 → 98.1 |
+| 201, 10, 1 | 39.390 (5.743 / 41.117 / 72.777) | 1.903 (0.931 / 1.995 / 2.582) | 20.70× | 546.1 → 94.5 |
 
 CPU cells give the mean followed by minimum, median and maximum. Ratios divide
-the sums before rounding. These four patches measure a narrow workload.
+the sums before rounding. Over these 36 calls per arm the default used
+772.13 CPU seconds, the preceding compact version used 64.12 and the current
+opt-in solver used 37.44. These four patches measure a narrow workload.
 Expect different ratios as grid size, masking, signal, storage and thread
-counts change. They do not predict whole-application throughput.
+counts change. The benchmark excludes the rest of the application.
 
 A main-thread sampling profile of a deep search placed 1,423 of 2,813 samples
 in `solveSubgridExact` and 1,305 in `CsrDinic::dfs` as leaf functions. A
 shorter compact profile still spent most samples in the solve, with additional
 work visible in decompression and sampling. Sample counts identify hotspots.
-They are not paired timings. The compact lattice targets allocation, graph
-construction and traversal, leaving the image sampling and objective intact.
+The compact lattice targets allocation, graph construction and traversal,
+leaving the image sampling and objective intact.
+
+### Six-scroll comparison
+
+On the same machine, a second comparison used the 81 × 81 setting across
+96 archived M7 patches from PHerc0139, PHerc0211, PHerc0306B, PHerc0343,
+PHerc0814 and PHerc0841. The four examples above are part of this set.
+Both builds ran once per patch, in fresh processes, with order alternated
+within each scan. All 629,856 XYZ triplets and shifts and all 96 reports
+matched byte for byte.
+
+| Radius, step bound | Total CPU seconds, default → compact | Ratio | Median paired ratio | CPU wins | Mean peak MiB, default → compact |
+|---|---:|---:|---:|---:|---:|
+| 10, 1 | 263.20 → 32.55 | 8.09× | 7.34× | 96/96 | 139.5 → 67.0 |
+
+At radius 10, dropping the initial four patches leaves an 8.12× ratio.
+Dropping one entire scan at a time gives 7.51–8.48×. These measurements
+describe the cost of reproducing the same surface on this finite workload.
+They do not measure reconstruction quality or end-to-end annotation speed.
+
+The inputs came from the [Vesuvius Challenge dataset](https://scrollprize.org/data#how-to-cite).
+See Giorgio Angelotti et al., *Vesuvius Challenge - CT Scans of Herculaneum
+Papyri*, Vesuvius Challenge. Users must obtain their own inputs under the
+[data terms](https://dl.ash2txt.org/LICENSE.txt).
