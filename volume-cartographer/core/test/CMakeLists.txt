@@ -646,10 +646,12 @@ vc_add_test(NAME test_sheet_seed)
 vc_add_test(NAME test_foldbridge_walk)
 vc_add_test(NAME test_snap_surface)
 
-# Explicit target for side-by-side Release builds. Uses getrusage for peak RSS.
+# Explicit Release benchmarks. Use POSIX process CPU time and getrusage.
 if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(snap_bench EXCLUDE_FROM_ALL snap_bench.cpp)
     target_link_libraries(snap_bench PRIVATE vc_core)
+    add_executable(surface_pin_bench EXCLUDE_FROM_ALL surface_pin_bench.cpp)
+    target_link_libraries(surface_pin_bench PRIVATE vc_core)
 endif()
 
 vc_add_test(NAME test_merger_sheet_lock LIBS doctest::doctest vc_tracer)
