@@ -35,6 +35,7 @@ add_library(vc_core
         src/QuadSurface.cpp
         src/SnapSurface.cpp
         src/SurfaceGridSession.cpp
+        src/SurfaceGuideCache.cpp
         src/ImageMat.cpp
         src/QuadSurfaceStore.cpp
         src/StoreSurfaces.cpp

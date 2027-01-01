@@ -50,6 +50,11 @@ struct Grid {
     Index n = 0;
     Wide total_bound = 0;
     Wide edge_bound = 0;
+    // Optional crop restrictions and exact integer costs from cut seams.
+    // These are indexed locally. A null price row contributes zero.
+    const Index* floor = nullptr;
+    const Index* ceiling = nullptr;
+    const Wide* const* additive = nullptr;
 
     // The mask, layers and seam pins use local indices. Unary costs can be
     // a strided window into the full grid, with its first sample at (0, 0).
@@ -82,12 +87,16 @@ struct Grid {
             if (ids[i] < 0)
                 continue;
             Column& u = columns[i];
-            u.hi = K - 1;
+            u.lo = floor ? floor[i] : 0;
+            u.hi = ceiling ? ceiling[i] : K - 1;
             const Index pin = pinAt(i);
             if (pin >= 0) {
+                if (pin < u.lo || pin > u.hi)
+                    return false;
                 u.lo = u.hi = pin;
-                enqueue(i);
             }
+            if (u.lo || u.hi != K - 1)
+                enqueue(i);
             const int c = i % w;
             for (int b = 0; b < 4; ++b) {
                 if ((b == 0 && !c) || (b == 1 && c == w - 1) ||
@@ -138,7 +147,15 @@ struct Grid {
                 labels[i] = u.lo;
                 if (!u.size())
                     continue;
-                const Wide bound = 2 * Wide(max_abs) + 4 * Wide(lambda) * std::min(d, u.size());
+                Wide bound = 2 * Wide(max_abs) + 4 * Wide(lambda) * std::min(d, u.size());
+                if (additive && additive[i]) {
+                    const Wide* a = additive[i];
+                    const auto mm = std::minmax_element(a + u.lo, a + u.hi + 1);
+                    const Wide span = *mm.second - *mm.first;
+                    if (span < 0 || span > std::numeric_limits<Wide>::max() - bound)
+                        throw std::length_error("price span");
+                    bound += span;
+                }
                 if (bound > std::numeric_limits<Wide>::max() - total_bound)
                     throw std::length_error("terminal capacity overflow");
                 total_bound += bound;
@@ -155,6 +172,8 @@ struct Grid {
     Wide cost(Index i, Index k, const float* data) const
     {
         Wide f = scale(data[k]);
+        if (additive && additive[i])
+            f += additive[i][k];
         for (Index j : columns[i].adj)
             if (j >= 0) {
                 const Column& v = columns[j];
@@ -548,6 +567,26 @@ public:
     // Plain counters retain the original dominating capacity. Packed
     // counters use kMaxIndex but abandon the attempt if an infinite hard
     // direction would ever become saturated.
+    // Net preflow from the neighboring column into threshold (i,k).
+    // Remove the initial symmetric capacity. One hard-constraint counter
+    // enters from k-d, and the opposite counter goes to k+d.
+    Wide incoming(Index i, Index k, int b) const
+    {
+        const auto& c = g.columns[i];
+        const auto& v = g.columns[c.adj[b]];
+        const Index t = c.bias + k * pack;
+        Wide value = 0;
+        if (g.lambda && v.lo < k && k <= v.hi) {
+            value = (b & 1) ? Wide(g.lambda) - counter(v.bias + k * pack, 1 + b / 2)
+                            : Wide(counter(t, 1 + b / 2)) - g.lambda;
+        }
+        if (v.lo < k - g.d && k - g.d <= v.hi)
+            value += Wide(counter(t, 3 + b));
+        if (v.lo - g.d < k && k <= v.hi - g.d)
+            value -= Wide(counter(v.bias + (k + g.d) * pack, 3 + (b ^ 1)));
+        return value;
+    }
+
     explicit Lattice(Grid& grid)
         : g(grid)
         , n(arrange(grid, pack))
@@ -592,25 +631,38 @@ public:
     }
 };
 
-void solve(Grid& g)
+template<class Observe>
+void solve(Grid& g, Observe observe)
 {
     if (!g.n)
         return;
+    // Copy any information needed at block boundaries before releasing
+    // the graph. The no-op observer in the regular solve is inlined away.
+    auto finish = [&]<class Graph>() {
+        Graph active(g);
+        active.solve();
+        observe(active);
+    };
     // All initial finite counters fit. Large reverse residuals are exact
     // via sparse storage. On pressure or overflow, discard all residuals
     // and restart on the prepared intervals. Only solve's final pass writes
     // labels, and build initializes all offsets for newly connected arcs.
     if (g.edge_bound < 65535 && g.lambda < 32768) {
         try {
-            Lattice<Index, true>(g).solve();
+            finish.template operator()<Lattice<Index, true>>();
             return;
         } catch (const NeedPlain&) {
         }
     }
     if (g.edge_bound + g.total_bound < kMaxIndex)
-        Lattice<Index>(g).solve();
+        finish.template operator()<Lattice<Index>>();
     else
-        Lattice<Wide>(g).solve();
+        finish.template operator()<Lattice<Wide>>();
+}
+
+void solve(Grid& g)
+{
+    solve(g, [](const auto&) {});
 }
 
 }  // namespace

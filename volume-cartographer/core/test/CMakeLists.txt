@@ -652,6 +652,8 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(snap_bench PRIVATE vc_core)
     add_executable(surface_pin_bench EXCLUDE_FROM_ALL surface_pin_bench.cpp)
     target_link_libraries(surface_pin_bench PRIVATE vc_core)
+    add_executable(surface_cache_bench EXCLUDE_FROM_ALL surface_cache_bench.cpp)
+    target_link_libraries(surface_cache_bench PRIVATE vc_core)
 endif()
 
 vc_add_test(NAME test_merger_sheet_lock LIBS doctest::doctest vc_tracer)

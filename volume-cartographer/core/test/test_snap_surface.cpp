@@ -4,6 +4,7 @@
 #include "vc/core/util/QuadSurface.hpp"
 #include "vc/core/util/SnapSurface.hpp"
 #include "vc/core/util/SurfaceGridSession.hpp"
+#include "vc/core/util/SurfaceGuideCache.hpp"
 
 #include <vc_reader/zarr.hpp>
 #include <vc_reader/zarr_write.hpp>
@@ -17,6 +18,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1011,4 +1013,115 @@ TEST_CASE("Successive local pins equal repeated global minimization")
         CHECK(s.labels() == vc::snap::solveOptimalSurfaceGrid(
             h, w, k, costs.data(), valid.data(), opts, s.pins().data()));
     }
+}
+
+TEST_CASE("A base-valued guide matters after neighboring patches merge")
+{
+    const std::vector<float> costs{
+        0,.0003f, 0,.0003f, .0001f,0, .0003f,0, .0003f,0, .0003f,0
+    };
+    vc::snap::SurfaceGuideCache s(1, 6, 2, costs, std::vector<uint8_t>(6, 1), {}, 1, .0001f, 3);
+    const auto check = [&](const std::vector<int32_t>& expected) {
+        CHECK(s.labels() == expected);
+    };
+    check({0,0,1,1,1,1});
+    s.setPin(0, 0, 1);
+    check({1,0,1,1,1,1});
+    CHECK(s.setPin(0, 2, 1).solves == 0);
+    CHECK(s.pin(0, 2) == 1);
+    s.setPin(0, 5, 0);
+    check({1,0,1,1,1,0});
+    s.setPin(0, 3, 0);
+    check({1,0,1,0,1,0});
+    s.erasePin(0, 2);
+    check({1,0,0,0,1,0});
+    CHECK(s.pin(0, 2) == -1);
+    s.reset();
+    CHECK(s.labels() == s.baseLabels());
+    CHECK(s.pin(0, 0) == -1);
+}
+
+TEST_CASE("Preview, replace and erase agree with the corresponding global solve")
+{
+    constexpr int h = 17, w = 29, k = 7;
+    std::vector<float> costs(h*w*k);
+    std::mt19937 rng(31);
+    for (auto& f : costs) f = static_cast<float>(rng()%11)/32.0f;
+    std::vector<uint8_t> good(h*w, 1);
+    for (int row = 2; row < 14; ++row) good[row*w+14] = 0;
+    std::vector<int32_t> fixed(h*w, -1);
+    fixed.front() = fixed.back() = 3;
+    vc::snap::SurfaceGuideCache s(h, w, k, costs, good, fixed, 1, .08f, 4);
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    const auto reference = [&](const std::vector<int32_t>& pins) {
+        return vc::snap::solveOptimalSurfaceGrid(
+            h, w, k, costs.data(), good.data(), opts, pins.data());
+    };
+    REQUIRE(s.baseLabels() == reference(fixed));
+    auto pins = fixed;
+    for (const auto& [i,t] : std::vector<std::pair<int,int>>{
+             {5*w+6,6}, {9*w+22,0}, {8*w+6,4}, {5*w+6,1},
+             {8*w+6,-1}, {9*w+22,4}, {5*w+6,-1}, {9*w+22,-1}}) {
+        const auto before = s.labels();
+        if (t >= 0) {
+            auto preview = fixed;
+            preview[i] = t;
+            const auto one = s.previewFromBase(i/w, i%w, t);
+            CHECK(one.labels == reference(preview));
+            CHECK(s.labels() == before);
+            CHECK(s.pin(i/w, i%w) == pins[i]);
+        }
+        const auto stats = t < 0 ? s.erasePin(i/w, i%w) : s.setPin(i/w, i%w, t);
+        pins[i] = t;
+        CHECK(s.labels() == reference(pins));
+        CHECK(s.pin(i/w, i%w) == t);
+        int changed = 0;
+        for (int j = 0; j < h*w; ++j) changed += s.labels()[j] != before[j];
+        CHECK(stats.changed == changed);
+    }
+    CHECK(s.labels() == s.baseLabels());
+}
+
+TEST_CASE("A rejected guide transaction preserves the previous certificate")
+{
+    std::vector<int32_t> pins(18, -1);
+    pins[0] = 0;
+    std::vector<uint8_t> mask(18, 1);
+    mask[5] = 0;
+    vc::snap::SurfaceGuideCache s(1, 18, 3, std::vector<float>(54, 0), mask, pins, 0, 0, 3);
+    s.setPin(0, 6, 1);
+    const auto copy = s.labels();
+    CHECK_THROWS_AS(s.setPin(0, 9, 2), std::invalid_argument);
+    CHECK_THROWS_AS(s.setPin(0, 3, 1), std::invalid_argument);
+    CHECK_THROWS_AS(s.previewFromBase(0, 5, 1), std::invalid_argument);
+    CHECK_THROWS_AS(s.erasePin(0, 0), std::invalid_argument);
+    CHECK_THROWS_AS(s.setPin(0, 6, -1), std::invalid_argument);
+    CHECK(s.labels() == copy);
+    CHECK(s.pin(0, 6) == 1);
+    CHECK(s.pin(0, 9) == -1);
+    s.erasePin(0, 6);
+    CHECK(s.labels() == s.baseLabels());
+    CHECK(s.labels()[5] == -1);
+}
+
+TEST_CASE("Zero-step ties can require the full chart")
+{
+    constexpr int width = 129;
+    std::vector<float> costs(2 * width, 0);
+    costs.reserve(costs.size() + 16);
+    const auto reserved = costs.capacity() * sizeof(float);
+    vc::snap::SurfaceGuideCache s(1, width, 2, std::move(costs),
+                                  std::vector<uint8_t>(width, 1), {}, 0, 0, 1);
+    CHECK(s.costBytes() == reserved);
+    CHECK(s.baseLabels() == std::vector<int32_t>(width, 0));
+    const auto preview = s.previewFromBase(0, 64, 1);
+    CHECK(preview.labels == std::vector<int32_t>(width, 1));
+    CHECK(preview.report.usedFullGrid);
+    const auto stats = s.setPin(0, 64, 1);
+    CHECK(stats.changed == width);
+    CHECK(stats.usedFullGrid);
+    CHECK(s.labels() == preview.labels);
+    CHECK(s.erasePin(0, 64).changed == width);
+    CHECK(s.labels() == s.baseLabels());
 }
