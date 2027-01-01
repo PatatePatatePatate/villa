@@ -6,6 +6,9 @@
 
 // Header-only CPU implementation shared with vc_reader's Python sheet_normals.
 #include <vc_reader/native/sheet_normal/normal.hpp>
+#if defined(VC_NORMAL_OPPOSED_CPU) && VC_NORMAL_OPPOSED_CPU && !defined(__CUDACC__)
+#include "OpposedLattice.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +19,10 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#if defined(VC_NORMAL_BUCKET_MEDIAN) && VC_NORMAL_BUCKET_MEDIAN
+#include "BucketMedian.hpp"
+#endif
 
 namespace
 {
@@ -260,8 +267,12 @@ std::shared_ptr<const vcr::sheet_normal::CpuPatch> SheetNormalField::preparePatc
             }
         }
     }
+#if defined(VC_NORMAL_BUCKET_MEDIAN) && VC_NORMAL_BUCKET_MEDIAN
+    patch->floor = std::max(vc::sheet_normal_detail::upperMedian<sn::count>(mags.data()), 1e-8f);
+#else
     std::nth_element(mags.begin(), mags.begin() + sn::count / 2, mags.end());
     patch->floor = std::max(mags[sn::count / 2], 1e-8f);
+#endif
     return patch;
 }
 
@@ -315,7 +326,12 @@ std::optional<cv::Vec3f> SheetNormalField::normalAt(const cv::Vec3f& world, bool
             48.0f + (continuous ? world[1] - lattice[1] : 0.0f),
             48.0f + (continuous ? world[2] - lattice[2] : 0.0f), 1.0f};
         float out[4] = {};
+#if defined(VC_NORMAL_OPPOSED_CPU) && VC_NORMAL_OPPOSED_CPU && !defined(__CUDACC__)
+        if (!continuous) sn::opposed::evaluate(*patch, center, out);
+        else patch->evaluate(center, out);
+#else
         patch->evaluate(center, out);
+#endif
         if (out[3] > 0.0f) result = cv::Vec3f(out[0], out[1], out[2]);
     }
 
