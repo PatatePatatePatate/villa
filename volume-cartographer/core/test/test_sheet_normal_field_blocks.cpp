@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -291,4 +293,116 @@ TEST_CASE("the block cache stays within its budget and refills evicted blocks")
     SheetNormalField uncached(volume, options);
     for (const auto& w : points) CHECK(sameBits(uncached.normalAt(w, false), reference(*volume, w, false)));
     CHECK(uncached.cacheStats().cachedBlocks == 0);
+}
+
+TEST_CASE("the block cache reads only the large chunks of an exact patch")
+{
+    // Each axis exercises a different face. The 109-voxel cube fits into
+    // a single noncubic chunk, but its aligned gradient blocks do not.
+    const vcr::Index dims{117, 128, 192};
+    vcr::ArraySpec spec;
+    spec.identity = "sheet-normal-chunk-bounds";
+    spec.shape = {351, 384, 576};
+    spec.chunks = dims;
+    spec.fill = {0};
+    spec.itemsize = 1;
+    spec.threads = 0;
+    spec.caller_thread_only = true;
+    std::set<vcr::Index> chunks;
+    std::mutex chunksMutex;
+    auto fill = [](const vcr::Index& size, const vcr::Index& k, std::uint8_t* dst) {
+        for (int z = 0; z < size[0]; ++z)
+            for (int y = 0; y < size[1]; ++y)
+                for (int x = 0; x < size[2]; ++x)
+                    *dst++ = voxel(int(k[2] * size[2]) + x, int(k[1] * size[1]) + y, int(k[0] * size[0]) + z);
+        return true;
+    };
+    spec.compute = [&](const vcr::Index& k, std::uint8_t* dst) {
+        {
+            std::lock_guard lock(chunksMutex);
+            chunks.insert(k);
+        }
+        return fill(dims, k, dst);
+    };
+    auto cache = std::make_shared<vcr::MemoryCache>(128ULL << 20);
+    auto volume = std::make_shared<vcr::Array>(spec, cache);
+    SheetNormalField field(volume);
+    const vcr::Index alone{1, 1, 1};
+    for (bool continuous : {false, true}) {
+        for (const cv::Vec3f& p : {cv::Vec3f(249.f, 195.f, 174.f), cv::Vec3f(252.2f, 193.f, 176.8f),
+                                   cv::Vec3f(327.1f, 183.5f, 178.f)}) {
+            const auto got = field.normalAt(p, continuous);
+            CHECK(chunks.size() == 1);
+            CHECK(chunks.contains(alone));
+            CHECK(sameBits(got, reference(*volume, p, continuous)));
+        }
+    }
+    // A genuine transition must still read the adjacent chunk.
+    const cv::Vec3f adjacent(333.25f, 188.f, 177.f);
+    const auto got = field.normalAt(adjacent);
+    const std::set<vcr::Index> two{alone, {1, 1, 2}};
+    CHECK(chunks == two);
+    CHECK(sameBits(got, reference(*volume, adjacent, false)));
+
+    // Two distinct lattice points use the same shifted blocks. A fresh
+    // field should read each just once even when both workers start together.
+    SheetNormalField concurrent(volume);
+    const std::array<cv::Vec3f, 2> points{cv::Vec3f(249.f, 195.f, 174.f), cv::Vec3f(252.2f, 193.f, 176.8f)};
+    std::array<std::optional<cv::Vec3f>, 2> normals;
+    std::barrier start(2);
+    auto worker = [&](int i) {
+        start.arrive_and_wait();
+        normals[i] = concurrent.normalAt(points[i], true);
+    };
+    std::thread a(worker, 0), b(worker, 1);
+    a.join();
+    b.join();
+    for (int i = 0; i < 2; ++i)
+        CHECK(sameBits(normals[i], reference(*volume, points[i], true)));
+    CHECK(concurrent.cacheStats().blockReads == 27);
+
+    // Partial intersection across coordinate zero, exercising negative lattice origins.
+    const cv::Vec3f boundary(249.f, 195.f, -51.2f);
+    CHECK(sameBits(field.normalAt(boundary, true), reference(*volume, boundary, true)));
+
+    // A small Y chunk keeps nominal blocks on that axis. In offline mode
+    // over-read there must fall back, while a genuine X miss must propagate.
+    const vcr::Index mixed{117, 32, 192};
+    spec.chunks = mixed;
+    spec.identity = "sheet-normal-chunk-mixed";
+    spec.compute = [fill, mixed](const vcr::Index& k, std::uint8_t* dst) { return fill(mixed, k, dst); };
+    auto mixedVolume = std::make_shared<vcr::Array>(spec, cache);
+    const auto want = reference(*mixedVolume, points[0], true);
+    spec.offline = true;
+    SheetNormalField offline(std::make_shared<vcr::Array>(spec, cache));
+    CHECK(sameBits(offline.normalAt(points[0], true), want));
+    CHECK_THROWS_AS(offline.normalAt(adjacent), vcr::CacheMiss);
+}
+
+TEST_CASE("a fully exterior patch over a partial chunk uses only fill")
+{
+    vcr::ArraySpec spec;
+    spec.identity = "sheet-normal-partial-edge";
+    spec.shape = {150, 150, 150};
+    spec.chunks = {192, 192, 192};
+    spec.itemsize = 1;
+    spec.fill = {0};
+    spec.threads = 0;
+    spec.caller_thread_only = true;
+    std::atomic<int> calls{0};
+    spec.compute = [&](const vcr::Index&, std::uint8_t*) {
+        ++calls;
+        return false;
+    };
+    auto volume = std::make_shared<vcr::Array>(spec, std::make_shared<vcr::MemoryCache>(16ULL << 20));
+    SheetNormalField field(volume);
+    for (const cv::Vec3f& p : {cv::Vec3f(204.f, 75.f, 75.f), cv::Vec3f(-57.f, 75.f, 75.f)}) {
+        const auto got = field.normalAt(p);
+        CHECK(calls == 0);
+        CHECK(sameBits(got, reference(*volume, p, false)));
+    }
+    CHECK(field.cacheStats().blockReads == 0);
+    CHECK_FALSE(field.normalAt({std::numeric_limits<float>::max(), 75.f, 75.f}).has_value());
+    CHECK_FALSE(field.normalAt({75.f, -0x1p31f, 75.f}, true).has_value());
+    CHECK(calls == 0);
 }

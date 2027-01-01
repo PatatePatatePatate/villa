@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -95,7 +97,31 @@ struct BlockWorkspace {
     }
 };
 
-using BlockKey = std::array<int, 3>; // XYZ block index
+// A 33-site patch consumes 109 voxels. If a chunk can hold the patch,
+// avoid decoding its neighbours just to fill unused sites of a boundary
+// block. The floor remainder also works across the array's zero boundary.
+std::int64_t chunkOffset(std::int64_t voxel, std::int64_t size)
+{
+    const auto offset = voxel % size;
+    return offset < 0 ? offset + size : offset;
+}
+
+int blockOrigin(int nominal, int first, std::int64_t chunk)
+{
+    static_assert(B <= kSites);
+    if (chunk < sn::width) return nominal;
+
+    // Each extra site in either direction consumes three more input voxels.
+    // The lower bound is at most first. The upper bound is at least last-B+1.
+    const int last = first + kSites - 1;
+    const auto left = chunkOffset(3LL * first - 6, chunk);
+    const auto right = chunk - 1 - chunkOffset(3LL * last + 6, chunk);
+    const int low = first - int(std::min<std::int64_t>(B - 1, left / 3));
+    const int high = last - (B - 1) + int(std::min<std::int64_t>(B - 1, right / 3));
+    return std::clamp(nominal, low, high);
+}
+
+using BlockKey = std::array<int, 3>; // first XYZ lattice site of the filtered block
 
 std::string keyString(const BlockKey& key)
 {
@@ -133,7 +159,7 @@ struct SheetNormalField::GradientBlocks {
             // before releasing the key, so it is found here and not read again.
             if (auto block = cached(name)) return block;
             thread_local BlockWorkspace workspace;
-            const vcr::Index start{3 * (B * key[2]) - 6, 3 * (B * key[1]) - 6, 3 * (B * key[0]) - 6};
+            const vcr::Index start{3LL * key[2] - 6, 3LL * key[1] - 6, 3LL * key[0] - 6};
             ++reads;
             volume.read_many({start}, {{W, W, W}}, {workspace.image.get()});
             auto block = std::make_shared<GradientBlock>();
@@ -178,39 +204,52 @@ SheetNormalField::CacheStats SheetNormalField::cacheStats() const
 
 std::shared_ptr<const vcr::sheet_normal::CpuPatch> SheetNormalField::preparePatch(const std::array<int, 3>& lattice)
 {
-    std::array<int, 3> first{}, firstBlock{}, blocks{};
-    for (int axis = 0; axis < 3; ++axis) {
-        first[axis] = lattice[axis] / 3 - kHalfSites;
-        firstBlock[axis] = floorDiv(first[axis], B);
-        blocks[axis] = floorDiv(first[axis] + kSites - 1, B) - firstBlock[axis] + 1;
-    }
-    constexpr int kMaxBlocks = (kSites + 2 * B - 2) / B; // per axis
-    std::array<BlockPtr, kMaxBlocks * kMaxBlocks * kMaxBlocks> covering;
+    constexpr int width = sn::width, half = width / 2;
     auto patch = std::make_shared<sn::CpuPatch>();
-    try {
-        for (int bz = 0; bz < blocks[2]; ++bz) for (int by = 0; by < blocks[1]; ++by) for (int bx = 0; bx < blocks[0]; ++bx)
-            covering[(bz * kMaxBlocks + by) * kMaxBlocks + bx] =
-                _blocks->get(*_volume, {firstBlock[0] + bx, firstBlock[1] + by, firstBlock[2] + bz});
-    } catch (const vcr::CacheMiss&) {
-        // A block can require uncached chunks outside the requested patch.
-        constexpr int width = sn::width, half = width / 2;
+    auto readExact = [&] {
         const vcr::Index start{lattice[2] - half, lattice[1] - half, lattice[0] - half};
         auto image = std::make_unique_for_overwrite<uint8_t[]>(width * width * width);
         _volume->read_many({start}, {{width, width, width}}, {image.get()});
         sn::CpuWorkspace{}.prepare(image.get(), *patch);
         return patch;
+    };
+
+    constexpr int kMaxBlocks = (kSites + 2 * B - 2) / B; // per axis
+    std::array<int, 3> first{}, firstBlock{}, blocks{};
+    std::array<std::array<int, kMaxBlocks>, 3> startSite{};
+    for (int axis = 0; axis < 3; ++axis) {
+        // A patch wholly beyond a partial last chunk should read fill only.
+        const auto size = _volume->spec().shape[2 - axis];
+        if (lattice[axis] + half < 0 || lattice[axis] - half >= size)
+            return readExact();
+        first[axis] = lattice[axis] / 3 - kHalfSites;
+        firstBlock[axis] = floorDiv(first[axis], B);
+        blocks[axis] = floorDiv(first[axis] + kSites - 1, B) - firstBlock[axis] + 1;
+        const auto chunk = _volume->spec().chunks[2 - axis]; // volume is ZYX
+        for (int i = 0; i < blocks[axis]; ++i)
+            startSite[axis][i] = blockOrigin((firstBlock[axis] + i) * B, first[axis], chunk);
+    }
+    std::array<BlockPtr, kMaxBlocks * kMaxBlocks * kMaxBlocks> covering;
+    try {
+        for (int bz = 0; bz < blocks[2]; ++bz) for (int by = 0; by < blocks[1]; ++by) for (int bx = 0; bx < blocks[0]; ++bx)
+            covering[(bz * kMaxBlocks + by) * kMaxBlocks + bx] =
+                _blocks->get(*_volume, {startSite[0][bx], startSite[1][by], startSite[2][bz]});
+    } catch (const vcr::CacheMiss&) {
+        // A block can require uncached chunks outside the requested patch.
+        return readExact();
     }
 
     thread_local std::vector<float> mags(sn::count);
     float* gradients = patch->gradients.get();
     for (int zz = 0; zz < kSites; ++zz) {
-        const int gz = first[2] + zz, bz = floorDiv(gz, B), sz = gz - bz * B;
+        const int gz = first[2] + zz, bz = floorDiv(gz, B), sz = gz - startSite[2][bz - firstBlock[2]];
         for (int yy = 0; yy < kSites; ++yy) {
-            const int gy = first[1] + yy, by = floorDiv(gy, B), sy = gy - by * B;
+            const int gy = first[1] + yy, by = floorDiv(gy, B), sy = gy - startSite[1][by - firstBlock[1]];
             const int row = (zz * kSites + yy) * kSites;
             for (int xx = 0; xx < kSites;) {
-                const int gx = first[0] + xx, bx = floorDiv(gx, B), sx = gx - bx * B;
-                const int n = std::min(B - sx, kSites - xx);
+                const int gx = first[0] + xx, bx = floorDiv(gx, B), sx = gx - startSite[0][bx - firstBlock[0]];
+                // Copy through the nominal boundary even if the two filtered blocks overlap.
+                const int n = std::min((bx + 1) * B - gx, kSites - xx);
                 const GradientBlock& block = *covering[((bz - firstBlock[2]) * kMaxBlocks + by - firstBlock[1]) *
                                                            kMaxBlocks + bx - firstBlock[0]];
                 const int offset = (sz * B + sy) * B + sx;
@@ -231,9 +270,14 @@ std::optional<cv::Vec3f> SheetNormalField::normalAt(const cv::Vec3f& world, bool
     if (!_volume || !std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2])) {
         return std::nullopt;
     }
-    const std::array<int, 3> lattice{static_cast<int>(std::lround(world[0] / 3.0f)) * 3,
-                                     static_cast<int>(std::lround(world[1] / 3.0f)) * 3,
-                                     static_cast<int>(std::lround(world[2] / 3.0f)) * 3};
+    std::array<int, 3> lattice{};
+    // Keep float rounding identical and leave room for both ends of the patch.
+    constexpr int maxSite = (std::numeric_limits<int>::max() - sn::width / 2) / 3;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float q = world[axis] / 3.0f;
+        if (std::abs(static_cast<double>(q)) > maxSite) return std::nullopt;
+        lattice[axis] = static_cast<int>(std::lround(q)) * 3;
+    }
     if (!continuous) {
         std::lock_guard<std::mutex> lock(_mutex);
         if (auto it = _cache.find(lattice); it != _cache.end()) {
