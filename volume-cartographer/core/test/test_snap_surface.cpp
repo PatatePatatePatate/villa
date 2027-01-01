@@ -906,3 +906,20 @@ TEST_CASE("5. Edge cases: invalid vertices, disconnected components, flipped nor
         CHECK(readBytes(out1 / "z.tif") == readBytes(out2 / "z.tif"));
     }
 }
+
+TEST_CASE("A long zero-step path can carry flow without recursion")
+{
+    constexpr int width = 120000;
+    std::vector<uint8_t> valid(width, 1);
+    std::vector<float> costs(2 * width, 0.0f);
+    costs.back() = 0.5f;
+    std::vector<int32_t> pins(width, -1);
+    pins.front() = 1;
+    GridSolveOptions opts;
+    opts.max_step_delta = 0;
+    opts.smooth_weight = 0;
+    opts.tile_size = 0;
+    const auto out = vc::snap::solveOptimalSurfaceGrid(
+        1, width, 2, costs.data(), valid.data(), opts, pins.data());
+    CHECK(out == std::vector<int32_t>(width, 1));
+}

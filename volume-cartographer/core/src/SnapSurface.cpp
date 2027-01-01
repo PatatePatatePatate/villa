@@ -167,45 +167,65 @@ private:
     bool bfs(int32_t s, int32_t t)
     {
         std::fill(level_.begin(), level_.end(), -1);
-        int32_t qh = 0;
-        int32_t qt = 0;
+        std::size_t qh = 0, qt = 0;
         level_[static_cast<std::size_t>(s)] = 0;
-        queue_[static_cast<std::size_t>(qt++)] = s;
+        queue_[qt++] = s;
         while (qh < qt) {
-            const int32_t u = queue_[static_cast<std::size_t>(qh++)];
-            const int32_t next_lvl = level_[static_cast<std::size_t>(u)] + 1;
-            const int32_t begin = head_[static_cast<std::size_t>(u)];
-            const int32_t end = head_[static_cast<std::size_t>(u) + 1];
-            for (int32_t ei = begin; ei < end; ++ei) {
+            const auto u = static_cast<std::size_t>(queue_[qh++]);
+            const int32_t next = level_[u] + 1;
+            const int32_t end = head_[u + 1];
+            for (int32_t ei = head_[u]; ei < end; ++ei) {
                 const Edge& e = edges_[static_cast<std::size_t>(ei)];
-                if (e.cap > 0 && level_[static_cast<std::size_t>(e.to)] < 0) {
-                    level_[static_cast<std::size_t>(e.to)] = next_lvl;
-                    queue_[static_cast<std::size_t>(qt++)] = e.to;
-                }
+                if (e.cap <= 0) continue;
+                auto& distance = level_[static_cast<std::size_t>(e.to)];
+                if (distance >= 0) continue;
+                distance = next;
+                // All possible predecessors on shortest paths are labeled.
+                // A failed BFS still visits the entire final source side.
+                if (e.to == t) return true;
+                queue_[qt++] = e.to;
             }
         }
-        return level_[static_cast<std::size_t>(t)] >= 0;
+        return false;
     }
 
-    int64_t dfs(int32_t u, int32_t t, int64_t pushed)
+    int64_t dfs(int32_t start, int32_t t, int64_t pushed)
     {
-        if (u == t || pushed == 0) {
-            return pushed;
-        }
-        const int32_t end = head_[static_cast<std::size_t>(u) + 1];
-        const int32_t target_lvl = level_[static_cast<std::size_t>(u)] + 1;
-        for (int32_t& ei = iter_[static_cast<std::size_t>(u)]; ei < end; ++ei) {
-            Edge& e = edges_[static_cast<std::size_t>(ei)];
-            if (e.cap > 0 && level_[static_cast<std::size_t>(e.to)] == target_lvl) {
-                const int64_t tr = dfs(e.to, t, std::min(pushed, e.cap));
-                if (tr > 0) {
-                    e.cap -= tr;
-                    edges_[static_cast<std::size_t>(e.rev)].cap += tr;
-                    return tr;
-                }
+        // BFS has finished. Its queue has one slot per vertex, enough to
+        // hold the edges of any path in this strictly increasing level graph.
+        std::size_t depth = 0;
+        auto u = static_cast<std::size_t>(start);
+        while (u != static_cast<std::size_t>(t)) {
+            const int32_t end = head_[u + 1];
+            const int32_t next = level_[u] + 1;
+            int32_t ei = iter_[u];
+            while (ei < end) {
+                const Edge& e = edges_[static_cast<std::size_t>(ei)];
+                if (e.cap > 0 && level_[static_cast<std::size_t>(e.to)] == next) break;
+                ++ei;
+            }
+            if (ei < end) {
+                iter_[u] = ei;
+                queue_[depth++] = ei;
+                u = static_cast<std::size_t>(edges_[static_cast<std::size_t>(ei)].to);
+            } else {
+                // Newly opened reverse arcs only lead to earlier levels.
+                // No later path in this phase can use an exhausted vertex.
+                level_[u] = -1;
+                if (!depth) return 0;
+                const Edge& incoming = edges_[static_cast<std::size_t>(queue_[--depth])];
+                u = static_cast<std::size_t>(edges_[static_cast<std::size_t>(incoming.rev)].to);
+                ++iter_[u];
             }
         }
-        return 0;
+        for (std::size_t i = 0; i < depth; ++i)
+            pushed = std::min(pushed, edges_[static_cast<std::size_t>(queue_[i])].cap);
+        for (std::size_t i = 0; i < depth; ++i) {
+            Edge& e = edges_[static_cast<std::size_t>(queue_[i])];
+            e.cap -= pushed;
+            edges_[static_cast<std::size_t>(e.rev)].cap += pushed;
+        }
+        return pushed;
     }
 
     int32_t n_ = 0;
