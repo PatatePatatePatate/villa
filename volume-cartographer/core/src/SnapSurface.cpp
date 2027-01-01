@@ -1101,6 +1101,9 @@ SnapReport snapSurfaceImpl(
     }
 
     cv::Mat_<cv::Vec3f>* pts = surface.rawPointsPtr();
+    if (!pts) {
+        throw std::invalid_argument("Surface has no points");
+    }
     const int H = pts->rows;
     const int W = pts->cols;
     const std::size_t total_px = static_cast<std::size_t>(H) * static_cast<std::size_t>(W);

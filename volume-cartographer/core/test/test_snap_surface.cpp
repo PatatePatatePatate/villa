@@ -1317,4 +1317,7 @@ TEST_CASE("Streamed prediction validates the solve mode before reading or editin
     checkSnapMatrixBytes(initial, *surface.rawPointsPtr());
     opts.mode = SnapMode::Prediction;
     CHECK(snapSurfaceStreamed(surface, level, opts).valid_vertices == 36);
+    QuadSurface empty;
+    CHECK_THROWS_AS(snapSurfaceStreamed(empty, level, opts), std::invalid_argument);
+    CHECK_THROWS_AS(snapSurface(empty, level, opts), std::invalid_argument);
 }

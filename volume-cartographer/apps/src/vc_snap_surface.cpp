@@ -19,6 +19,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace po = boost::program_options;
 
@@ -66,6 +67,37 @@ int detectVolumeBaseLevel(const Volume& volume, const std::string& location)
     }
     (void)location;
     return 0;
+}
+
+// A report must not replace a channel or metadata file. Check once before
+// saving, then again with actual output directories for filesystem aliases.
+void validateReport(const std::filesystem::path& report,
+                    const std::vector<std::string>& directories)
+{
+    namespace fs = std::filesystem;
+    if (report.empty()) {
+        return;
+    }
+    if (fs::is_symlink(report) || (fs::exists(report) && !fs::is_regular_file(report))) {
+        throw std::invalid_argument("Report must be a regular file");
+    }
+    const auto target = fs::weakly_canonical(fs::absolute(report));
+    for (const auto& dir : directories) {
+        if (dir.empty() || dir.find("://") != std::string::npos) {
+            continue;
+        }
+        const auto root = fs::weakly_canonical(fs::absolute(dir));
+        auto p = target;
+        for (;;) {
+            if (p == root || (fs::exists(root) && fs::exists(p) && fs::equivalent(p, root))) {
+                throw std::invalid_argument("Report must be outside surface and volume directories");
+            }
+            if (p == p.root_path()) {
+                break;
+            }
+            p = p.parent_path();
+        }
+    }
 }
 
 }  // namespace
@@ -187,6 +219,8 @@ int main(int argc, char* argv[])
     options.greedy_baseline = greedy_baseline;
 
     try {
+        const std::vector<std::string> data_paths{input_path, volume_path, output_path};
+        validateReport(report_path, data_paths);
         constexpr std::size_t kCacheBytes = 2ull * 1024ull * 1024ull * 1024ull;
         vcr::cache::configureProcessCaches({.memoryBytes = kCacheBytes});
 
@@ -232,6 +266,7 @@ int main(int argc, char* argv[])
 
         if (!report_path.empty()) {
             const std::filesystem::path rp(report_path);
+            validateReport(rp, data_paths);
             if (!rp.parent_path().empty()) {
                 std::filesystem::create_directories(rp.parent_path());
             }
@@ -256,12 +291,7 @@ int main(int argc, char* argv[])
                 j["stream_tiles_active"] = report.valid_vertices > std::size_t(tile_size) * tile_size;
             }
 
-            std::ofstream ofs(rp);
-            if (!ofs) {
-                std::cerr << "Error: cannot open report file for writing: " << report_path << "\n";
-                return EXIT_FAILURE;
-            }
-            ofs << j.dump(2) << "\n";
+            vcr::zarr::atomicWrite(rp, j.dump(2) + "\n");
         }
 
         if (in_place) {
