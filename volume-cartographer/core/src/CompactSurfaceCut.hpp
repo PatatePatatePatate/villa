@@ -8,9 +8,12 @@
 #include <bit>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace vc::snap::compact
@@ -18,9 +21,9 @@ namespace vc::snap::compact
 namespace
 {
 
-using Index = int32_t;
-using Wide = int64_t;
-using Quantize = int32_t (*)(double);
+using Index = std::int32_t;
+using Wide = std::int64_t;
+using Quantize = std::int32_t (*)(double);
 constexpr Index kMaxIndex = std::numeric_limits<Index>::max();
 
 // Direction 0 points down the column, 1..4 across at the same layer,
@@ -29,7 +32,7 @@ constexpr Index kMaxIndex = std::numeric_limits<Index>::max();
 constexpr int kReverse[14] = {13, 2, 1, 4, 3, 10, 9, 12, 11, 6, 5, 8, 7, 0};
 
 struct Column {
-    Index lo = 0, hi = 0, bias = 0;  // indices bias + k are used for lo < k <= hi
+    Index lo = 0, hi = 0, bias = 0;  // index = bias + k * pack for lo < k <= hi
     Index adj[4] = {-1, -1, -1, -1};
     // Neighbor positions differ by one constant offset per direction,
     // even when a pin has shortened one or both columns.
@@ -64,7 +67,7 @@ struct Grid {
         const auto cells = static_cast<std::size_t>(h) * w;
         columns.resize(cells);
         std::vector<Index> queue(cells);
-        std::vector<uint8_t> in_queue(cells);
+        std::vector<std::uint8_t> in_queue(cells);
         std::size_t first = 0, len = 0;
         auto enqueue = [&](Index i) {
             if (in_queue[i])
@@ -164,31 +167,134 @@ struct Grid {
 // The network is reversed. Excess starts at the top and sinks at the bottom.
 // A node represents an unfixed threshold k. One finite counter per pair of
 // vertical/hard arcs suffices, because the two residuals have constant sum.
-template <typename Cap>
+// The fast path may retry with plain counters before publishing a labeling.
+struct NeedPlain {};
+template <typename Cap, bool compact = false>
 class Lattice
 {
     struct Node {
         Index height = 0, col = 0;
-        uint16_t in = 0, out = 0;
+        std::uint16_t in = 0, out = 0;
         Cap excess = 0;
-        Cap cap[9] = {};  // down, four lateral, four reversed hard arcs
     };
+    using Storage = std::conditional_t<compact, std::uint16_t, Cap>;
+    struct Residual {
+        Storage cap[7] = {};  // down, left, up-row, four reversed hard arcs
+    };
+    // Interleave eight adjacent grid sites per layer when their spans
+    // are similar. The usual one-column layout is retained if padding
+    // would exceed 12.5%, or a signed product could exceed its range.
+    static Index arrange(Grid& g, Index& pack)
+    {
+        const Index count = static_cast<Index>(g.columns.size());
+        pack = 8;
+        if (g.K > kMaxIndex / pack) {
+            pack = 1;
+            return g.n;
+        }
+        const Wide budget = std::min<Wide>(kMaxIndex - 2, Wide(g.n) + g.n / 8);
+        for (int pass = 0; pass < 2; ++pass) {
+            Index used = 0;
+            for (Index base = 0, end; base < count; base = end) {
+                end = base + std::min(pack, count - base);
+                Index low = g.K, high = 0;
+                for (Index i = base; i < end; ++i) {
+                    const auto& c = g.columns[i];
+                    if (c.size()) {
+                        low = std::min(low, c.lo);
+                        high = std::max(high, c.hi);
+                    }
+                }
+                if (low >= high)
+                    continue;
+                if (Wide(used) + Wide(high - low) * pack > budget) {
+                    pack = 1;
+                    return g.n;
+                }
+                if (pass)
+                    for (Index i = base; i < end; ++i)
+                        g.columns[i].bias = used - (low + 1) * pack + (i - base);
+                used += (high - low) * pack;
+            }
+            if (pass)
+                return used;
+        }
+        return g.n;
+    }
+
     Grid& g;
+    Index pack = 1;
     Index n;
     Cap limit;
     std::vector<Node> nodes;
-    std::vector<Index> queue, histogram;
+    std::vector<Residual> arcs;
+    std::vector<Index> queue, histogram, last;
+    bool hard_intact = true;
     Index stop = 0;
 
+    void increment(Index h)
+    {
+        // BFS and local relabels increase a neighbor's height by one.
+        if (std::size_t(h) >= histogram.size())
+            histogram.resize(std::min(std::size_t(n), std::max(std::size_t(h) + 1, histogram.size() * 2)));
+        ++histogram[h];
+    }
+    // Only down and reversed hard arcs can spill. Lateral residuals are
+    // complementary and sum to 2*lambda, strictly below kEscape on this path.
+    // Escape entries remain allocated if a counter drops below kEscape.
+    static constexpr Index kEscape = 65535;
+    std::unordered_map<std::uint64_t, Cap> escaped;
+    static std::uint64_t key(Index v, int a) { return std::uint64_t(v) * 7 + a; }
+    Cap counter(Index v, int a) const
+    {
+        Cap x = arcs[v].cap[a];
+        if constexpr (compact)
+            if (x == kEscape) [[unlikely]]
+                return escaped.at(key(v, a));
+        return x;
+    }
+    void assign(Index v, int a, Cap x)
+    {
+        if constexpr (compact) {
+            if (x >= kEscape) [[unlikely]] {
+                if (escaped.size() >= std::size_t(n / 256 + 64))
+                    throw NeedPlain{};
+                escaped[key(v, a)] = x;
+                x = kEscape;
+            }
+        }
+        arcs[v].cap[a] = Storage(x);
+    }
+    std::size_t first = 0, pending = 0;
+    void append(Index i)
+    {
+        if (pending == queue.size()) [[unlikely]] {
+            std::vector<Index> expanded(2 * pending);
+            std::copy(queue.begin() + first, queue.end(), expanded.begin());
+            std::copy(queue.begin(), queue.begin() + first, expanded.begin() + (pending - first));
+            queue.swap(expanded);
+            first = 0;
+        }
+        queue[(first + pending++) & (queue.size() - 1)] = i;
+    }
+    Index pop()
+    {
+        const Index i = queue[first];
+        first = (first + 1) & (queue.size() - 1);
+        --pending;
+        return i;
+    }
     void enable(Index u, int a, Index v)
     {
-        nodes[u].out |= uint16_t(1u << a);
-        nodes[v].in |= uint16_t(1u << kReverse[a]);
+        nodes[u].out |= std::uint16_t(1u << a);
+        nodes[v].in |= std::uint16_t(1u << kReverse[a]);
     }
     void disable(Index u, int a, Index v)
     {
-        nodes[u].out &= uint16_t(~(1u << a));
-        nodes[v].in &= uint16_t(~(1u << kReverse[a]));
+        if (a >= 9)
+            hard_intact = false;
+        nodes[u].out &= std::uint16_t(~(1u << a));
+        nodes[v].in &= std::uint16_t(~(1u << kReverse[a]));
     }
     void connect(Index u, int a, Index v)
     {
@@ -206,7 +312,7 @@ class Lattice
             if (!u.size())
                 continue;
             for (Index k = u.lo + 1; k <= u.hi; ++k)
-                nodes[u.bias + k].col = i;
+                nodes[u.bias + k * pack].col = i;
         }
         for (Index i = 0; i < static_cast<Index>(g.columns.size()); ++i) {
             const Column& u = g.columns[i];
@@ -221,15 +327,15 @@ class Lattice
             // A feasible label cuts exactly one vertical transition.
             // Subtracting the column minimum preserves every minimizer.
             // Saturate the source arc and store unused sink capacity as debt.
-            nodes[u.bias + u.hi].excess = Cap(cost[u.hi] - mn);
-            nodes[u.bias + u.lo + 1].excess -= Cap(cost[u.lo] - mn);
+            nodes[u.bias + u.hi * pack].excess = Cap(cost[u.hi] - mn);
+            nodes[u.bias + (u.lo + 1) * pack].excess -= Cap(cost[u.lo] - mn);
             for (Index k = u.lo + 1; k <= u.hi; ++k) {
-                Index t = u.bias + k;
+                Index t = u.bias + k * pack;
                 if (k > u.lo + 1) {
-                    nodes[t].cap[0] = Cap(cost[k - 1] - mn);
-                    if (nodes[t].cap[0])
-                        connect(t, 0, t - 1);
-                    connect(t - 1, 13, t);
+                    arcs[t].cap[0] = Storage(cost[k - 1] - mn);
+                    if (arcs[t].cap[0])
+                        connect(t, 0, t - pack);
+                    connect(t - pack, 13, t);
                 }
                 for (int dir = 0; dir < 4; ++dir) {
                     Index j = u.adj[dir];
@@ -237,33 +343,116 @@ class Lattice
                         continue;
                     const Column& v = g.columns[j];
                     if (g.lambda && v.lo < k && k <= v.hi) {
-                        nodes[t].cap[1 + dir] = Cap(g.lambda);
-                        connect(t, 1 + dir, v.bias + k);
+                        if ((dir & 1) == 0)
+                            arcs[t].cap[1 + dir / 2] = Storage(g.lambda);
+                        connect(t, 1 + dir, v.bias + k * pack);
                     }
                     if (k <= v.hi - g.d && k > v.lo - g.d) {
-                        connect(t, 9 + dir, v.bias + (k + g.d));
+                        connect(t, 9 + dir, v.bias + (k + g.d) * pack);
                     }
                 }
             }
         }
     }
 
-    // Exact reverse distance to an unsaturated sink terminal.
+    // With intact unit-step hard arcs, reverse reachability is a prefix.
+    // Charge zero to descending inside a column and one to all other
+    // reverse moves. These waves give valid lower bounds on residual
+    // distance. Taking the maximum with the old height keeps progress.
     Index relabel()
+    {
+        if (g.d != 1 || !hard_intact)
+            return standard();
+        std::fill(histogram.begin(), histogram.end(), 0);
+        first = pending = 0;
+        Index reached = 0;
+        for (Index i = 0; i < static_cast<Index>(g.columns.size()); ++i) {
+            const auto& c = g.columns[i];
+            last[i] = c.lo;
+            if (!c.size())
+                continue;
+            const Index t = c.bias + (c.lo + 1) * pack;
+            if (nodes[t].excess < 0) {
+                ++last[i];
+                nodes[t].height = 0;
+                append(t);
+                ++reached;
+            }
+        }
+        histogram[0] = reached;
+        // Only the top of each newly reached interval needs to propagate.
+        for (Index wave = 0; pending; ++wave) {
+            for (std::size_t count = pending; count; --count) {
+                const Index t = pop();
+                const Node& u = nodes[t];
+                const Index i = u.col;
+                const auto& c = g.columns[i];
+                const Index k = (t - c.bias) / pack;
+                auto add = [&](Index j, Index top) {
+                    const Index low = last[j];
+                    if (low >= top)
+                        return;
+                    const auto& v = g.columns[j];
+                    assert(low >= v.lo && top <= v.hi);
+                    last[j] = top;
+                    reached += top - low;
+                    for (Index q = low + 1; q <= top; ++q) {
+                        Index& height = nodes[v.bias + q * pack].height;
+                        height = std::max(height, wave + 1);
+                        assert(height < n);
+                        increment(height);
+                    }
+                    append(v.bias + top * pack);
+                };
+                const unsigned mask = u.in;
+                if (mask & (1u << 13))
+                    add(i, k + 1);
+                // The hard arc reaches k-1 in every adjacent column. To
+                // reach k requires a lateral residual or a diagonal reverse
+                // residual one level below. Only a diagonal reverse residual
+                // at k reaches k+1. Lower levels add nothing.
+                const unsigned up = mask >> 9;
+                unsigned same = mask >> 1;
+                if (k > c.lo + 1)
+                    same |= unsigned(nodes[t - pack].in) >> 9;
+                for (int b = 0; b < 4; ++b) {
+                    const Index j = c.adj[b];
+                    if (j >= 0 && last[j] <= k) {
+                        const Index gain = (up >> b) & 1;
+                        const Index drop = (((same | up) >> b) & 1) == 0;
+                        add(j, k + gain - drop);
+                    }
+                }
+            }
+        }
+        for (Index i = 0; i < static_cast<Index>(g.columns.size()); ++i) {
+            const auto& c = g.columns[i];
+            if (c.size())
+                for (Index k = last[i] + 1; k <= c.hi; ++k)
+                    nodes[c.bias + k * pack].height = n;
+        }
+        stop = n;
+        return reached;
+    }
+
+    // Exact reverse distance to an unsaturated sink terminal.
+    Index standard()
     {
         std::fill(histogram.begin(), histogram.end(), 0);
         Index tail = 0;
+        pending = first = 0;
         for (Index i = 0; i < n; ++i) {
             Node& v = nodes[i];
             v.height = n;
             if (v.excess < 0) {
                 v.height = 0;
-                queue[tail++] = i;
+                append(i);
+                ++tail;
                 ++histogram[0];
             }
         }
-        for (Index j = 0; j < tail; ++j) {
-            Index i = queue[j];
+        while (pending) {
+            Index i = pop();
             const Node& u = nodes[i];
             const Index* step = g.columns[u.col].step;
             for (unsigned m = u.in; m; m &= m - 1) {
@@ -272,8 +461,9 @@ class Lattice
                 Node& v = nodes[t];
                 if (v.height == n) {
                     v.height = u.height + 1;
-                    ++histogram[v.height];
-                    queue[tail++] = t;
+                    increment(v.height);
+                    append(t);
+                    ++tail;
                 }
             }
         }
@@ -297,14 +487,39 @@ class Lattice
                     continue;
                 }
                 int b = kReverse[a];
-                Cap f = std::min(u.excess, a < 9 ? u.cap[a] : Cap(limit - v.cap[b]));
+                Cap f = u.excess;
+                bool saturated = false;
+                if (a >= 1 && a <= 4) {
+                    const bool positive = a & 1;
+                    Storage& shared = arcs[positive ? i : j].cap[(a + 1) / 2];
+                    const Cap available = positive ? Cap(shared) : Cap(2) * g.lambda - shared;
+                    f = std::min(f, available);
+                    saturated = f == available;
+                    shared = Storage(positive ? shared - f : shared + f);
+                } else if (a < 9) {
+                    const int dir = a ? a - 2 : 0;
+                    const Cap available = counter(i, dir);
+                    f = std::min(f, available);
+                    saturated = f == available;
+                    assign(i, dir, available - f);
+                } else {
+                    const int dir = b ? b - 2 : 0;
+                    const Cap reverse = counter(j, dir);
+                    if constexpr (compact) {
+                        if (reverse >= kMaxIndex - f)
+                            throw NeedPlain{};
+                    } else {
+                        f = std::min(f, Cap(limit - reverse));
+                        saturated = reverse + f == limit;
+                    }
+                    assign(j, dir, reverse + f);
+                }
                 assert(f > 0);
-                if (a < 9)
-                    u.cap[a] -= f;
-                if (b < 9)
-                    v.cap[b] += f;
+                if constexpr (compact)
+                    if (v.excess > kMaxIndex - f)
+                        throw NeedPlain{};
                 enable(j, b, i);
-                if ((a < 9 ? u.cap[a] == 0 : v.cap[b] == limit))
+                if (saturated)
                     disable(i, a, j);
                 u.excess -= f;
                 bool was_inactive = v.excess <= 0;
@@ -318,24 +533,30 @@ class Lattice
             if (--histogram[u.height] == 0)
                 stop = u.height;
             if (next >= stop - 1) {
-                u.height = n;
+                // A node deferred by a finite gap can still have a path
+                // through a neighbor at stop - 1. Keep the valid lower
+                // bound, reserving n for proved disconnection.
+                u.height = stop;
                 return;
             }
             u.height = next + 1;
-            ++histogram[u.height];
+            increment(u.height);
         }
     }
 
 public:
-    // A hard residual pair may include a nonzero finite partner.
-    // Its hard direction must still exceed the entire initial supply.
+    // Plain counters retain the original dominating capacity. Packed
+    // counters use kMaxIndex but abandon the attempt if an infinite hard
+    // direction would ever become saturated.
     explicit Lattice(Grid& grid)
         : g(grid)
-        , n(grid.n)
-        , limit(Cap(grid.total_bound + grid.edge_bound + 1))
+        , n(arrange(grid, pack))
+        , limit(compact ? Cap(kMaxIndex) : Cap(grid.total_bound + grid.edge_bound + 1))
         , nodes(n)
-        , queue(n)
-        , histogram(n)
+        , arcs(n)
+        , queue(std::bit_ceil(std::min<std::size_t>(n, 4096)))
+        , histogram(std::min<Index>(n, 1024))
+        , last(g.d == 1 ? g.columns.size() : 0)
     {
         build();
     }
@@ -344,36 +565,30 @@ public:
     {
         for (;;) {
             Index reached = relabel();
-            Index head = 0, pending = 0;
-            for (Index idx = 0; idx < reached; ++idx) {
-                Index i = queue[idx];
-                if (nodes[i].excess > 0)
-                    queue[pending++] = i;
-            }
+            assert(!pending);
+            for (Index i = 0; i < n; ++i)
+                if (nodes[i].excess > 0 && nodes[i].height < n)
+                    append(i);
             // Only a new reverse search can establish termination. No
             // positive excess can still reach a terminal with capacity.
             if (!pending)
                 break;
-            auto activate = [&](Index i) {
-                Index pos = static_cast<Index>((std::size_t(head) + pending) % n);
-                queue[pos] = i;
-                ++pending;
-                assert(pending <= n);
-            };
-            const Wide budget = std::max<Wide>(64, Wide(4) * reached);
+            auto activate = [&](Index i) { append(i); };
+            const Wide budget = std::max<Wide>(64, Wide(reached));
             for (Wide work = 0; pending && work < budget; ++work) {
-                const Index i = queue[head];
-                if (++head == n)
-                    head = 0;
-                --pending;
+                const Index i = pop();
                 discharge(i, activate);
             }
         }
-        for (Index i = 0; i < n; ++i)
-            if (nodes[i].height != n) {
-                Index c = nodes[i].col;
-                g.labels[c] = i - g.columns[c].bias;
+        for (Index i = 0; i < static_cast<Index>(g.columns.size()); ++i) {
+            const auto& c = g.columns[i];
+            if (c.size()) {
+                Index k = c.hi;
+                while (k > c.lo && nodes[c.bias + k * pack].height == n)
+                    --k;
+                g.labels[i] = k;
             }
+        }
     }
 };
 
@@ -381,11 +596,21 @@ void solve(Grid& g)
 {
     if (!g.n)
         return;
-    if (g.edge_bound + g.total_bound < kMaxIndex) {
-        Lattice<Index>(g).solve();
-    } else {
-        Lattice<Wide>(g).solve();
+    // All initial finite counters fit. Large reverse residuals are exact
+    // via sparse storage. On pressure or overflow, discard all residuals
+    // and restart on the prepared intervals. Only solve's final pass writes
+    // labels, and build initializes all offsets for newly connected arcs.
+    if (g.edge_bound < 65535 && g.lambda < 32768) {
+        try {
+            Lattice<Index, true>(g).solve();
+            return;
+        } catch (const NeedPlain&) {
+        }
     }
+    if (g.edge_bound + g.total_bound < kMaxIndex)
+        Lattice<Index>(g).solve();
+    else
+        Lattice<Wide>(g).solve();
 }
 
 }  // namespace

@@ -311,6 +311,49 @@ TEST_CASE("The global surface cut preserves large fixed point costs")
     CHECK(solveOptimalSurfaceGrid(1, 3, 2, costs, valid, opts) == expected);
 }
 
+TEST_CASE("A height gap can defer a reachable threshold on a separate component")
+{
+    // After relabeling, the left component still has a path through the
+    // level below a gap. Permanently dropping it changes the optimum.
+    const float costs[] = {
+        -12, 8, 16, 0, 0, 0,
+         12, 16, 4, 0, 0, 0};
+    const uint8_t valid[] = {1, 1, 1, 1};
+    const int32_t pins[] = {-1, 1, -1, 1};
+    const std::vector<std::pair<int, int>> components{{0, 1}, {1, 2}};
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    opts.max_step_delta = 1;
+    opts.smooth_weight = 0.0001f;
+    const std::vector<int32_t> expected{0, 1, 0, 1};
+    CHECK(solveOptimalSurfaceGrid(2, 2, 3, costs, valid, opts, pins, components) == expected);
+}
+
+TEST_CASE("Accumulated reverse flow exceeds a short counter without changing tie order")
+{
+    GridSolveOptions opts;
+    opts.tile_size = 0;
+    opts.max_step_delta = 0;
+    opts.smooth_weight = 0;
+    // The step bound makes every label equal. Opposing halves force
+    // 60,000 units per site through one central edge. The longer chain
+    // also exhausts the compact solver's sparse overflow budget.
+    for (int w : {8, 256}) {
+        const std::vector<uint8_t> valid(w, 1);
+        std::vector<float> costs(2 * w);
+        for (int i = 0; i < w; ++i) {
+            costs[2 * i] = i < w / 2 ? -3.f : 3.f;
+            costs[2 * i + 1] = -costs[2 * i];
+        }
+        const auto solve = [&]() {
+            return solveOptimalSurfaceGrid(1, w, 2, costs.data(), valid.data(), opts);
+        };
+        CHECK(solve() == std::vector<int32_t>(w, 0));
+        costs[0] += 0.0001f;
+        CHECK(solve() == std::vector<int32_t>(w, 1));
+    }
+}
+
 TEST_CASE("A seam conflicting with a later pin is retried without losing the global constraint")
 {
     constexpr int H = 4, W = 6, K = 5;
