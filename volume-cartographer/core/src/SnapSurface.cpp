@@ -252,10 +252,17 @@ struct SubgridResult {
     int64_t flow = 0;
 };
 
+// The first cost belongs to the window's top left vertex. Masks, pins
+// and component boundaries still use coordinates in the original grid.
+struct CostWindow {
+    const float* data;
+    int stride;
+};
+
 SubgridResult solveSubgridExact(
     int full_width,
     int num_layers,
-    const float* unary_costs,
+    CostWindow window,
     const uint8_t* valid_mask,
     int r0,
     int r1,
@@ -310,8 +317,7 @@ SubgridResult solveSubgridExact(
     if (num_layers == 1) {
         for (int32_t id = 0; id < num_valid; ++id) {
             const auto [lr, lc] = id_to_rc[static_cast<std::size_t>(id)];
-            const std::size_t gidx = static_cast<std::size_t>(r0 + lr) * full_width + (c0 + lc);
-            scaleCost(unary_costs[gidx]);
+            scaleCost(window.data[static_cast<std::size_t>(lr) * window.stride + lc]);
             res.layers[static_cast<std::size_t>(lr) * sw + lc] = 0;
         }
         return res;
@@ -339,8 +345,8 @@ SubgridResult solveSubgridExact(
         for (int c = 0; c < sw; ++c) {
             parts[c] = columnComponent(c0 + c, component_ranges);
         }
-        compact::Grid grid{sh, sw, full_width, K, std::min(delta, K), smooth_cap,
-                           unary_costs + start * K, res.layers.data(), scaleCost, {}};
+        compact::Grid grid{sh, sw, window.stride, K, std::min(delta, K), smooth_cap,
+                           window.data, res.layers.data(), scaleCost, {}};
         const auto localPin = [&](int32_t i) {
             return pinAt(start + std::size_t(i / sw) * full_width + i % sw, i);
         };
@@ -390,7 +396,7 @@ SubgridResult solveSubgridExact(
         }
 
         // Telescoping unary weights: c(v, k) = E(v, k) - E(v, k - 1) for k >= 1.
-        const float* costs = unary_costs + gidx * static_cast<std::size_t>(K);
+        const float* costs = window.data + (static_cast<std::size_t>(lr) * window.stride + lc) * K;
         int32_t prev_cost = scaleCost(costs[0]);
         for (int32_t k = 1; k < K; ++k) {
             const int32_t cur_cost = scaleCost(costs[k]);
@@ -612,6 +618,117 @@ void enforceLipschitz(
 }
 
 // Normalize raw volume samples according to dtype into [0, 1].
+struct Tile {
+    int r0, r1, c0, c1;
+};
+
+bool usesWholeGrid(int height, int width, std::size_t valid_count, int tile_size)
+{
+    return tile_size <= 0 || (height <= tile_size && width <= tile_size) ||
+           valid_count <= static_cast<std::size_t>(tile_size) * static_cast<std::size_t>(tile_size);
+}
+
+template <class Visit>
+void forEachTile(int height, int width, int tile_size, Visit visit)
+{
+    const int tiles_y = 1 + (height - 1) / tile_size;
+    const int tiles_x = 1 + (width - 1) / tile_size;
+
+    for (int ty = 0; ty < tiles_y; ++ty) {
+        const int r0 = ty * tile_size;
+        const int r1 = r0 + std::min(tile_size, height - r0);
+        for (int tx = 0; tx < tiles_x; ++tx) {
+            const int c0 = tx * tile_size;
+            const int c1 = c0 + std::min(tile_size, width - c0);
+            visit(Tile{r0, r1, c0, c1});
+        }
+    }
+}
+
+template <class Solve>
+void solveTiles(
+    int height,
+    int width,
+    int num_layers,
+    const uint8_t* valid_mask,
+    const GridSolveOptions& options,
+    const int32_t* pinned_layer,
+    const std::vector<std::pair<int, int>>& component_ranges,
+    std::vector<int32_t>& result,
+    Solve solve)
+{
+    // Tiled solve with deterministic seam pinning and overlap halo.
+    const int overlap = std::max(0, options.tile_overlap);
+    bool had_unpinned_fallback = false;
+    forEachTile(height, width, options.tile_size, [&](Tile core) {
+        const auto [r0, r1, c0, c1] = core;
+        // Include a 1-pixel border on top/left (if already solved) to pin the seam,
+        // plus full lookahead halo on bottom/right.
+        const int hr0 = (r0 > 0) ? (r0 - 1) : 0;
+        const int hc0 = (c0 > 0) ? (c0 - 1) : 0;
+        const int hr1 = r1 + std::min(overlap, height - r1);
+        const int hc1 = c1 + std::min(overlap, width - c1);
+        const int sh = hr1 - hr0;
+        const int sw = hc1 - hc0;
+
+        std::vector<int32_t> seam_pins(static_cast<std::size_t>(sh) * sw, -1);
+        if (r0 > 0) {
+            for (int c = c0; c < c1; ++c) {
+                const int32_t prev_k = result[static_cast<std::size_t>(r0 - 1) * width + c];
+                if (prev_k >= 0) {
+                    seam_pins[static_cast<std::size_t>(0) * sw + (c - hc0)] = prev_k;
+                }
+            }
+        }
+        if (c0 > 0) {
+            for (int r = r0; r < r1; ++r) {
+                const int32_t prev_k = result[static_cast<std::size_t>(r) * width + (c0 - 1)];
+                if (prev_k >= 0) {
+                    seam_pins[static_cast<std::size_t>(r - hr0) * sw + 0] = prev_k;
+                }
+            }
+        }
+        if (r0 > 0 && c0 > 0) {
+            const int32_t corner_k = result[static_cast<std::size_t>(r0 - 1) * width + (c0 - 1)];
+            if (corner_k >= 0) {
+                seam_pins[0] = corner_k;
+            }
+        }
+
+        auto sub = solve(core, Tile{hr0, hr1, hc0, hc1}, &seam_pins);
+
+        if (sub.flow == kInfCap) {
+            had_unpinned_fallback = true;
+            const int fr0 = std::max(0, r0 - overlap);
+            const int fc0 = std::max(0, c0 - overlap);
+            auto fallback = solve(core, Tile{fr0, hr1, fc0, hc1}, nullptr);
+            const int fsw = hc1 - fc0;
+            for (int r = r0; r < r1; ++r) {
+                for (int c = c0; c < c1; ++c) {
+                    const std::size_t gidx = static_cast<std::size_t>(r) * width + c;
+                    if (valid_mask[gidx] != 0) {
+                        result[gidx] = fallback.layers[static_cast<std::size_t>(r - fr0) * fsw + (c - fc0)];
+                    }
+                }
+            }
+        } else {
+            for (int r = r0; r < r1; ++r) {
+                for (int c = c0; c < c1; ++c) {
+                    const std::size_t gidx = static_cast<std::size_t>(r) * width + c;
+                    if (valid_mask[gidx] != 0) {
+                        result[gidx] = sub.layers[static_cast<std::size_t>(r - hr0) * sw + (c - hc0)];
+                    }
+                }
+            }
+        }
+    });
+
+    if (had_unpinned_fallback) {
+        enforceLipschitz(result, height, width, num_layers, options.max_step_delta, pinned_layer,
+                         component_ranges);
+    }
+}
+
 inline float normalizeByDtype(float val, const vcr::ElementType& type)
 {
     if (!std::isfinite(val)) {
@@ -909,108 +1026,20 @@ std::vector<int32_t> solveOptimalSurfaceGrid(
         return result;
     }
 
-    const int tile_size = options.tile_size;
-    const bool use_global = (tile_size <= 0) ||
-                            (height <= tile_size && width <= tile_size) ||
-                            (valid_count <= static_cast<std::size_t>(tile_size) * static_cast<std::size_t>(tile_size));
-
-    if (use_global) {
-        auto sub = solveSubgridExact(
-            width, num_layers, unary_costs, valid_mask,
-            0, height, 0, width,
-            options.max_step_delta, options.smooth_weight,
-            pinned_layer, nullptr, component_ranges);
-        return sub.layers;
+    auto solve = [&](Tile, Tile area, const std::vector<int32_t>* seam_pins) {
+        const auto [r0, r1, c0, c1] = area;
+        const auto first = (std::size_t(r0) * width + c0) * num_layers;
+        return solveSubgridExact(
+            width, num_layers, CostWindow{unary_costs + first, width}, valid_mask,
+            r0, r1, c0, c1, options.max_step_delta, options.smooth_weight,
+            pinned_layer, seam_pins, component_ranges);
+    };
+    if (usesWholeGrid(height, width, valid_count, options.tile_size)) {
+        const Tile all{0, height, 0, width};
+        return solve(all, all, nullptr).layers;
     }
-
-    // Tiled solve with deterministic seam pinning and overlap halo.
-    const int overlap = std::max(0, options.tile_overlap);
-    const int tiles_y = 1 + (height - 1) / tile_size;
-    const int tiles_x = 1 + (width - 1) / tile_size;
-    bool had_unpinned_fallback = false;
-
-    for (int ty = 0; ty < tiles_y; ++ty) {
-        const int r0 = ty * tile_size;
-        const int r1 = r0 + std::min(tile_size, height - r0);
-        for (int tx = 0; tx < tiles_x; ++tx) {
-            const int c0 = tx * tile_size;
-            const int c1 = c0 + std::min(tile_size, width - c0);
-
-            // Include a 1-pixel border on top/left (if already solved) to pin the seam,
-            // plus full lookahead halo on bottom/right.
-            const int hr0 = (r0 > 0) ? (r0 - 1) : 0;
-            const int hc0 = (c0 > 0) ? (c0 - 1) : 0;
-            const int hr1 = r1 + std::min(overlap, height - r1);
-            const int hc1 = c1 + std::min(overlap, width - c1);
-            const int sh = hr1 - hr0;
-            const int sw = hc1 - hc0;
-
-            std::vector<int32_t> seam_pins(static_cast<std::size_t>(sh) * sw, -1);
-            if (r0 > 0) {
-                for (int c = c0; c < c1; ++c) {
-                    const int32_t prev_k = result[static_cast<std::size_t>(r0 - 1) * width + c];
-                    if (prev_k >= 0) {
-                        seam_pins[static_cast<std::size_t>(0) * sw + (c - hc0)] = prev_k;
-                    }
-                }
-            }
-            if (c0 > 0) {
-                for (int r = r0; r < r1; ++r) {
-                    const int32_t prev_k = result[static_cast<std::size_t>(r) * width + (c0 - 1)];
-                    if (prev_k >= 0) {
-                        seam_pins[static_cast<std::size_t>(r - hr0) * sw + 0] = prev_k;
-                    }
-                }
-            }
-            if (r0 > 0 && c0 > 0) {
-                const int32_t corner_k = result[static_cast<std::size_t>(r0 - 1) * width + (c0 - 1)];
-                if (corner_k >= 0) {
-                    seam_pins[0] = corner_k;
-                }
-            }
-
-            auto sub = solveSubgridExact(
-                width, num_layers, unary_costs, valid_mask,
-                hr0, hr1, hc0, hc1,
-                options.max_step_delta, options.smooth_weight,
-                pinned_layer, &seam_pins, component_ranges);
-
-            if (sub.flow == kInfCap) {
-                had_unpinned_fallback = true;
-                const int fr0 = std::max(0, r0 - overlap);
-                const int fc0 = std::max(0, c0 - overlap);
-                auto fallback = solveSubgridExact(
-                    width, num_layers, unary_costs, valid_mask,
-                    fr0, hr1, fc0, hc1,
-                    options.max_step_delta, options.smooth_weight,
-                    pinned_layer, nullptr, component_ranges);
-                const int fsw = hc1 - fc0;
-                for (int r = r0; r < r1; ++r) {
-                    for (int c = c0; c < c1; ++c) {
-                        const std::size_t gidx = static_cast<std::size_t>(r) * width + c;
-                        if (valid_mask[gidx] != 0) {
-                            result[gidx] = fallback.layers[static_cast<std::size_t>(r - fr0) * fsw + (c - fc0)];
-                        }
-                    }
-                }
-            } else {
-                for (int r = r0; r < r1; ++r) {
-                    for (int c = c0; c < c1; ++c) {
-                        const std::size_t gidx = static_cast<std::size_t>(r) * width + c;
-                        if (valid_mask[gidx] != 0) {
-                            result[gidx] = sub.layers[static_cast<std::size_t>(r - hr0) * sw + (c - hc0)];
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (had_unpinned_fallback) {
-        enforceLipschitz(result, height, width, num_layers, options.max_step_delta, pinned_layer,
-                         component_ranges);
-    }
-
+    solveTiles(height, width, num_layers, valid_mask, options, pinned_layer, component_ranges,
+               result, solve);
     return result;
 }
 
@@ -1113,8 +1142,6 @@ SnapReport snapSurface(
 
     const vcr::grid::Result sampled = vcr::grid::sample(grid_pts, req);
 
-    std::vector<float> unary_costs(total_px * static_cast<std::size_t>(K), 0.0f);
-    std::vector<float> scores(total_px * static_cast<std::size_t>(K), 0.0f);
     std::vector<double> kernel{1.0};
     if (options.signal_sigma > 0.0f) {
         const double sigma_layers = double(options.signal_sigma);
@@ -1133,8 +1160,9 @@ SnapReport snapSurface(
     const float ct_inv_span = 1.0f / std::max(1e-5f, ct_hi - ct_lo);
 
     auto signal = [&](const vcr::grid::Result& samples, std::size_t idx, int k) {
+        const auto area = static_cast<std::size_t>(samples.width) * samples.height;
         auto intensity = [&](int layer) {
-            const float raw = samples.values[static_cast<std::size_t>(layer) * total_px + idx];
+            const float raw = samples.values[static_cast<std::size_t>(layer) * area + idx];
             if (options.mode == SnapMode::Prediction) {
                 return normalizeByDtype(raw, level.type);
             }
@@ -1148,44 +1176,55 @@ SnapReport snapSurface(
         return 0.6f * std::clamp(2.0f * gradient, 0.0f, 1.0f) + 0.4f * value;
     };
 
-    std::vector<float> sig_row(K);
-    for (std::size_t idx = 0; idx < total_px; ++idx) {
-        if (valid_mask[idx] == 0) {
-            continue;
-        }
-        float* cost_row = unary_costs.data() + idx * static_cast<std::size_t>(K);
-        for (int k = 0; k < K; ++k) {
-            sig_row[k] = signal(sampled, idx, k);
-        }
-
-        float* score_row = scores.data() + idx * static_cast<std::size_t>(K);
-        if (kernel.size() > 1) {
-            const int rad = static_cast<int>(kernel.size() / 2);
-            for (int k = 0; k < K; ++k) {
-                double acc = 0.0;
-                double wsum = 0.0;
-                for (int o = -rad; o <= rad; ++o) {
-                    const int kk = k + o;
-                    if (kk < 0 || kk >= K) {
-                        continue;
-                    }
-                    const double w = kernel[static_cast<std::size_t>(o + rad)];
-                    acc += w * sig_row[kk];
-                    wsum += w;
-                }
-                score_row[k] = static_cast<float>(acc / wsum);
+    struct Profiles {
+        std::vector<float> unary, scores;
+    };
+    auto prepare = [&](const vcr::grid::Result& samples, const uint8_t* mask) {
+        const auto area = static_cast<std::size_t>(samples.width) * samples.height;
+        Profiles out;
+        out.unary.resize(area * K);
+        out.scores.resize(area * K);
+        std::vector<float> sig_row(K);
+        for (std::size_t idx = 0; idx < area; ++idx) {
+            if (mask[idx] == 0) {
+                continue;
             }
-        } else {
-            std::copy(sig_row.begin(), sig_row.end(), score_row);
-        }
+            float* cost_row = out.unary.data() + idx * static_cast<std::size_t>(K);
+            for (int k = 0; k < K; ++k) {
+                sig_row[k] = signal(samples, idx, k);
+            }
 
-        for (int k = 0; k < K; ++k) {
-            const float norm_t = (options.search_radius > 0.0f)
-                ? (offsets[static_cast<std::size_t>(k)] / options.search_radius)
-                : 0.0f;
-            cost_row[k] = -score_row[k] + options.anchor_weight * norm_t * norm_t;
+            float* score_row = out.scores.data() + idx * static_cast<std::size_t>(K);
+            if (kernel.size() > 1) {
+                const int rad = static_cast<int>(kernel.size() / 2);
+                for (int k = 0; k < K; ++k) {
+                    double acc = 0.0;
+                    double wsum = 0.0;
+                    for (int o = -rad; o <= rad; ++o) {
+                        const int kk = k + o;
+                        if (kk < 0 || kk >= K) {
+                            continue;
+                        }
+                        const double w = kernel[static_cast<std::size_t>(o + rad)];
+                        acc += w * sig_row[kk];
+                        wsum += w;
+                    }
+                    score_row[k] = static_cast<float>(acc / wsum);
+                }
+            } else {
+                std::copy(sig_row.begin(), sig_row.end(), score_row);
+            }
+
+            for (int k = 0; k < K; ++k) {
+                const float norm_t = (options.search_radius > 0.0f)
+                    ? (offsets[static_cast<std::size_t>(k)] / options.search_radius)
+                    : 0.0f;
+                cost_row[k] = -score_row[k] + options.anchor_weight * norm_t * norm_t;
+            }
         }
-    }
+        return out;
+    };
+    auto profiles = prepare(sampled, valid_mask);
 
     std::vector<int32_t> pinned_layers;
     const int32_t* pinned_ptr = nullptr;
@@ -1201,6 +1240,27 @@ SnapReport snapSurface(
         pinned_ptr = pinned_layers.data();
     }
 
+    auto shiftAt = [&](const float* score_row, int32_t k_star, std::size_t idx) {
+        const bool is_pinned = pinned_ptr != nullptr && pinned_ptr[idx] >= 0;
+        float t_star = offsets[static_cast<std::size_t>(k_star)];
+        if (options.subvoxel && !is_pinned && k_star > 0 && k_star < K - 1) {
+            const float sm = score_row[k_star - 1];
+            const float s0 = score_row[k_star];
+            const float sp = score_row[k_star + 1];
+            if (s0 > sm && s0 > sp) {
+                const float denom = sm - 2.0f * s0 + sp;
+                if (denom < -1e-7f) {
+                    const float delta = std::clamp(0.5f * (sm - sp) / denom, -0.5f, 0.5f);
+                    t_star = std::clamp(
+                        t_star + delta * options.step,
+                        -options.search_radius,
+                        options.search_radius);
+                }
+            }
+        }
+        return t_star;
+    };
+
     GridSolveOptions solve_opts;
     solve_opts.max_step_delta = options.max_step_delta;
     solve_opts.smooth_weight = options.smooth_weight;
@@ -1209,7 +1269,7 @@ SnapReport snapSurface(
     solve_opts.greedy_baseline = options.greedy_baseline;
 
     const std::vector<int32_t> best_layers = solveOptimalSurfaceGrid(
-        H, W, K, unary_costs.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
+        H, W, K, profiles.unary.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
 
     std::vector<float> abs_shifts;
     abs_shifts.reserve(report.valid_vertices);
@@ -1224,25 +1284,9 @@ SnapReport snapSurface(
             if (k_star < 0 || k_star >= K) {
                 continue;
             }
-            const float* score_row = scores.data() + idx * static_cast<std::size_t>(K);
+            const float* score_row = profiles.scores.data() + idx * static_cast<std::size_t>(K);
 
-            float t_star = offsets[static_cast<std::size_t>(k_star)];
-            const bool is_pinned = (pinned_ptr != nullptr && pinned_ptr[idx] >= 0);
-            if (options.subvoxel && !is_pinned && k_star > 0 && k_star < K - 1) {
-                const float sm = score_row[k_star - 1];
-                const float s0 = score_row[k_star];
-                const float sp = score_row[k_star + 1];
-                if (s0 > sm && s0 > sp) {
-                    const float denom = sm - 2.0f * s0 + sp;
-                    if (denom < -1e-7f) {
-                        const float delta = std::clamp(0.5f * (sm - sp) / denom, -0.5f, 0.5f);
-                        t_star = std::clamp(
-                            t_star + delta * options.step,
-                            -options.search_radius,
-                            options.search_radius);
-                    }
-                }
-            }
+            const float t_star = shiftAt(score_row, k_star, idx);
 
             snapped(r, c) += t_star * nf.normals(r, c);
             if (!vc::geometry::validSurfacePoint(snapped(r, c))) {
