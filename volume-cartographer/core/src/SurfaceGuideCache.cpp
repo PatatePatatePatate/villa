@@ -272,13 +272,23 @@ struct SurfaceGuideCache::Impl {
             throw std::invalid_argument("Guide is masked, permanent or outside the feasible interval");
     }
 
-    // Work entirely on scratch arrays until every changed component forced
-    // by a guide closes or the exact full solve succeeds.
+    struct Tile {
+        int rows, columns;
+        const float* values;
+    };
+
+    // Work on scratch arrays until all changes forced by updated costs or
+    // extra pins close, or solve the full problem with no artificial seams.
     template <class Target>
-    SurfacePinUpdate update(int at, int direction, Target target, std::vector<Rect>& keep, std::vector<Index>& labels) const
+    SurfacePinUpdate update(int at, int direction, Target target, std::vector<Rect>& keep, std::vector<Index>& labels,
+                            const Tile* tile = nullptr) const
     {
         const int row = at / w, col = at % w;
         Rect box{row / block * block, col / block * block, std::min(h, (row / block + 1) * block), std::min(w, (col / block + 1) * block)};
+        if (tile) {
+            box.y1 = std::min(h, ((row + tile->rows - 1) / block + 1) * block);
+            box.x1 = std::min(w, ((col + tile->columns - 1) / block + 1) * block);
+        }
         SurfacePinUpdate out{};
         for (int attempt = 0; attempt <= kLocalAttempts; ++attempt) {
             if (attempt == kLocalAttempts)
@@ -294,7 +304,7 @@ struct SurfaceGuideCache::Impl {
                     component.push_back(v);
             }
             // No surviving guide forces a departure from the base field.
-            if (component.empty()) {
+            if (!tile && component.empty()) {
                 for (int v = 0; v < m; ++v) {
                     const int i = id(v);
                     out.changed += labels[i] != base[i];
@@ -336,17 +346,55 @@ struct SurfaceGuideCache::Impl {
                     price.add(i, side, lo[i], lower[v], upper[v], dst);
                 }
             }
-            Grid g{a, b, w, k, d, lambda, costs.data() + std::size_t(id(0)) * k, z.data(), quantize, {}};
+            // A replacement is quantized as a new cost, never as the
+            // difference of two floats. Keep the old flow prices intact.
+            const float* input = costs.data() + std::size_t(id(0)) * k;
+            std::vector<float> work;
+            if (tile) {
+                work.resize(std::size_t(m) * k);
+                for (int y = 0; y < a; ++y)
+                    std::copy_n(input + std::size_t(y) * w * k, b * k, work.data() + std::size_t(y) * b * k);
+                const int width = tile->columns * k;
+                for (int y = 0; y < tile->rows; ++y) {
+                    const int start = (row - y0 + y) * b + col - x0;
+                    std::copy_n(tile->values + std::size_t(y) * width, width, work.data() + std::size_t(start) * k);
+                }
+                input = work.data();
+            }
+            Grid g{a, b, tile ? b : w, k, d, lambda, input, z.data(), quantize, {}};
             g.floor = lower.data();
             g.ceiling = upper.data();
             g.additive = boundary.data();
-            if (!g.prepare(valid, std::vector<int>(b, 0), [&](int v) { return target(id(v)); }))
-                throw std::invalid_argument("Incompatible guides");
+            try {
+                if (!g.prepare(valid, std::vector<int>(b, 0), [&](int v) { return target(id(v)); }))
+                    throw std::invalid_argument("Incompatible guides");
+            } catch (const std::length_error&) {
+                // With no seams the full solve has only the original
+                // cost limits. Do not retry if the full grid itself fails.
+                if (!tile || m == n)
+                    throw;
+                attempt = kLocalAttempts - 1;
+                continue;
+            }
             compact::solve(g);
             for (int v : component) {
                 if (z[v] != target(id(v)))
                     throw std::logic_error("Guide not attained");
                 seen[v] = 1;
+            }
+            // With a cost change there is no directional restriction.
+            // Every changed component meeting the edited rectangle must
+            // be retained, including changes in either direction on ties.
+            if (tile) {
+                for (int y = 0; y < tile->rows; ++y) {
+                    const int start = (row - y0 + y) * b + col - x0;
+                    for (int v = start; v < start + tile->columns; ++v) {
+                        if (good[id(v)] && !seen[v] && z[v] != base[id(v)]) {
+                            component.push_back(v);
+                            seen[v] = 1;
+                        }
+                    }
+                }
             }
             unsigned touched = 0;
             for (std::size_t j = 0; j < component.size(); ++j) {
@@ -442,6 +490,23 @@ SurfacePinPreview SurfaceGuideCache::previewFromBase(int row, int column, int la
     auto target = [&](int i) { return i == at ? label : s.pins[i]; };
     std::vector<Rect> scratch;
     out.report = s.update(at, label > s.base[at] ? 1 : -1, target, scratch, out.labels);
+    return out;
+}
+
+SurfacePinPreview SurfaceGuideCache::previewCostsFromBase(
+    int row, int column, int rows, int columns, const std::vector<float>& replacement) const
+{
+    const int at = index(row, column);
+    const auto& s = *impl_;
+    if (rows <= 0 || columns <= 0 || rows > s.h - row || columns > s.w - column ||
+        replacement.size() != std::size_t(rows) * columns * s.k)
+        throw std::invalid_argument("Invalid cost replacement rectangle");
+    for (float v : replacement)
+        (void)quantize(v);
+    SurfacePinPreview out{s.base, {}};
+    std::vector<Rect> scratch;
+    const Impl::Tile tile{rows, columns, replacement.data()};
+    out.report = s.update(at, 0, [&](int i) { return s.pins[i]; }, scratch, out.labels, &tile);
     return out;
 }
 

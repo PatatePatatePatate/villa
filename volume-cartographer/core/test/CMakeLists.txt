@@ -645,6 +645,7 @@ vc_add_test(NAME test_seed_anchor LIBS doctest::doctest Ceres::ceres
 vc_add_test(NAME test_sheet_seed)
 vc_add_test(NAME test_foldbridge_walk)
 vc_add_test(NAME test_snap_surface)
+vc_add_test(NAME test_surface_cost_preview LIBS vc_core)
 
 # Explicit Release benchmarks. Use POSIX process CPU time and getrusage.
 if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

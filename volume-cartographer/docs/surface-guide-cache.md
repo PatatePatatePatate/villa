@@ -44,7 +44,7 @@ halfway cases rounded away from zero. Minimize the sum of the selected
 integer costs plus the quantized nonnegative weight times the sum of
 absolute label differences across valid four-neighbor edges. Each such
 difference must be at most `maxStep`. There are no column splits.
-Rebuild if the mask, sampling, costs, original pins or constraints change.
+Rebuild if the mask, sampling, base costs, original pins or constraints change.
 Subvoxel refinement and surface geometry checks belong to the caller.
 
 - Use 1 to 128 layers and at most 60 million samples including holes.
@@ -80,7 +80,7 @@ costs cancel between the two ordered fields and uncrossing an edge
 cannot increase their total absolute difference. Hence the least optimum
 exists. The same argument for one new pin above its original label shows
 the new least solution is at least `a` everywhere. The order reverses for
-a decrease. Only independent previews use these one-sided restrictions.
+a decrease. Only single-guide previews use these one-sided restrictions.
 
 ### Prices at block boundaries
 
@@ -165,6 +165,87 @@ intact. Even if the untrimmed crop answer violates that pin, the splice
 still attains the same minimum and satisfies it. The new least crop
 answer is bounded below by the old least crop answer and above by the
 splice. Both bounds coincide on the retained components and rings.
+
+## Replacing local data costs
+
+A patch of newly measured depth profiles may change the best layer
+several blocks away. To test it while keeping the original mask,
+sampling frame, hard guides and pairwise terms, use
+`previewCostsFromBase`. Recompute each replacement cost from the new
+measurements in the original frame. Supply all layers at every site in
+the rectangle, including finite placeholders for masked sites.
+
+```cpp
+// Inside main above, before returning, try a 3 by 5 patch of scores.
+std::vector<float> profileCosts(3 * 5 * k, 1.0f);
+for (int p = 0; p < 15; ++p)
+    profileCosts[p * k + 11] = 0.0f;
+auto trial = grid.previewCostsFromBase(39, 38, 3, 5, profileCosts);
+if (trial.labels.size() != grid.labels().size()) {
+    return 1;
+}
+```
+
+The first two arguments give the zero-based top left. The result owns
+a complete label vector and a report. Changed labels are counted
+against the original optimum. The call ignores temporary guide edits
+and leaves them intact. Repeated previews are independent. The usual
+constructor bounds apply to every supplied cost. An empty rectangle,
+out-of-range extent or incorrect vector size raises
+`std::invalid_argument`. Pay for a full result copy even when the solve
+stays local. Rebuild to adopt new costs permanently.
+
+### Why changes in both directions are safe
+
+Use the original energy `E`, its least minimizer `a` and the change in
+unary energy `Δ` on the edited sites. Replacement costs are rounded
+individually before taking differences. The change can have either sign.
+By the [boundary argument](#prices-at-block-boundaries), the internal
+nonnegative residual terms `D` on any aligned crop containing the edit
+satisfy
+
+```text
+E(x) + Δ(x) − E(a) ≥ D(x restricted to the crop) + Δ(x).
+```
+
+Solve the right side for its least optimum `b`, keeping the original
+feasible intervals. In the four-neighbor graph of sites where `b`
+differs from `a`, retain every component meeting the edit. If any such
+component has a valid neighbor beyond the crop, expand and retry.
+Use a full solve after six inconclusive attempts.
+
+Once closed, paste the retained components into `a` to obtain `s`.
+All neighbors on their boundary are unchanged. The splice is feasible,
+keeps the edited values from `b`, and can only discard nonnegative
+internal terms. It therefore attains the crop minimum. Omitted residual
+terms vanish, so it attains the global minimum too.
+
+For ties, let `z` be the least new global optimum. Its restriction must
+also attain the crop bound, hence `b ≤ z ≤ s` inside the crop. These
+three agree on the retained components, their unchanged ring and all
+edited sites. Restore the retained components in `z` to their old
+values, obtaining a feasible `q ≤ a`. By cancellation across the ring,
+
+```text
+E(q) − E(a) = E(z) + Δ(z) − E(s) − Δ(s) = 0.
+```
+
+Leastness of `a` gives `q = a`. Thus `z = s`, including for empty
+changes and disconnected masks. This certificate applies to the
+discrete model. A physically incorrect surface can still optimize it.
+
+The `test_surface_cost_preview` target checks the least optimum by
+enumeration, compares rectangles against fresh full solves and verifies
+a tie where one altered site changes 863 other labels. To run it without
+the application dependencies, start in `volume-cartographer`.
+
+```sh
+d=$(mktemp -d)
+c++ -std=c++20 -O3 -ffp-contract=off -Icore/include \
+    core/src/SurfaceGuideCache.cpp core/test/test_surface_cost_preview.cpp \
+    -o "$d/test_surface_cost_preview"
+"$d/test_surface_cost_preview"
+```
 
 ## Standalone check
 

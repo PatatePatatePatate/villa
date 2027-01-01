@@ -48,6 +48,14 @@ public:
     // Ignores all user edits. Leaves the current solution untouched.
     [[nodiscard]] SurfacePinPreview previewFromBase(int row, int column, int label) const;
 
+    // Replace a rectangle of unary costs in an independent preview.
+    // Zero-based top left. Row-major, layers contiguous, same quantization
+    // and limits as the constructor. All supplied entries are validated.
+    // The mask, smoothness and original pins are fixed. Extra pins do not
+    // participate. Neither the current edits nor the base costs change.
+    [[nodiscard]] SurfacePinPreview previewCostsFromBase(
+        int row, int column, int rows, int columns, const std::vector<float>& replacement) const;
+
     // Modify the current pin set. Existing extra pins may be replaced
     // or erased. Invalid or infeasible requests leave the state intact.
     SurfacePinUpdate setPin(int row, int column, int label);
