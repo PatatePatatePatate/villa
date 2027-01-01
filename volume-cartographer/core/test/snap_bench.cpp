@@ -61,7 +61,8 @@ void save(const std::string& path, const cv::Mat& data)
 
 int main(int argc, char** argv) try
 {
-    require(argc == 7, "usage: snap_bench ARRAY SEED_XYZ.f32 N RADIUS DELTA OUT_PREFIX");
+    require(argc >= 7, "usage: snap_bench ARRAY SEED_XYZ.f32 N RADIUS DELTA OUT_PREFIX "
+                       "[--tile-size N] [--tile-overlap N] [--stream-tiles]");
     const int n = number(argv[3]), radius = number(argv[4]), delta = number(argv[5]);
     require(radius == 10 || radius == 42, "radius must be 10 or 42");
     require(delta == 1 || delta == 2, "delta must be 1 or 2");
@@ -96,11 +97,28 @@ int main(int argc, char** argv) try
     options.max_step_delta = delta;
     options.tile_size = 192;
     options.tile_overlap = 32;
+    bool stream = false;
+    for (int i = 7; i < argc; ++i) {
+        const std::string_view flag(argv[i]);
+        if (flag == "--stream-tiles") {
+            stream = true;
+        } else if (flag == "--tile-size" && i + 1 < argc) {
+            options.tile_size = number(argv[++i]);
+            require(options.tile_size > 0, "expected a positive tile size");
+        } else if (flag == "--tile-overlap" && i + 1 < argc) {
+            options.tile_overlap = number(argv[++i]);
+            require(options.tile_overlap >= 0, "expected nonnegative overlap");
+        } else {
+            throw std::invalid_argument("unknown or incomplete benchmark option");
+        }
+    }
     cv::Mat_<float> shifts;
     const double before = peakMiB();
     const auto start = Clock::now();
     const auto cpuStart = std::clock();
-    const auto result = vc::snap::snapSurface(surface, volume, {}, options, &pins, &shifts);
+    const auto result = stream
+        ? vc::snap::snapSurfaceStreamed(surface, volume, {}, options, &pins, &shifts)
+        : vc::snap::snapSurface(surface, volume, {}, options, &pins, &shifts);
     const auto cpuEnd = std::clock();
     const double wall = std::chrono::duration<double>(Clock::now() - start).count();
     const double peak = peakMiB();
@@ -146,6 +164,10 @@ int main(int argc, char** argv) try
     receipt.close();
 
     // Keep machine-dependent counters out of the three exact comparison files.
+    if (stream) {
+        record["stream_tiles_requested"] = true;
+        record["stream_tiles_active"] = n > options.tile_size;
+    }
     record["cpu_s"] = double(cpuEnd - cpuStart) / CLOCKS_PER_SEC;
     record["wall_s"] = wall;
     record["peak_mib"] = peak;

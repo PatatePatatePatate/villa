@@ -86,6 +86,7 @@ int main(int argc, char* argv[])
     float anchor_weight = 0.15f;
     float signal_sigma = 1.5f;
     float on_sheet_threshold = 0.20f;
+    bool stream_tiles = false;
     int tile_size = 192;
     int tile_overlap = 32;
     int threads = 0;
@@ -130,6 +131,9 @@ int main(int argc, char* argv[])
             "Disable 3-point parabolic sub-voxel peak refinement")
         ("tile-size", po::value<int>(&tile_size)->default_value(192),
             "Tile size for approximate solving (0 = exact global minimum of quantized discrete costs)")
+        ("stream-tiles", po::bool_switch(&stream_tiles),
+            "Sample each prediction tile and halo separately (graph cut with positive tile size). "
+            "Small or sparse inputs keep their single graph.")
         ("tile-overlap", po::value<int>(&tile_overlap)->default_value(32),
             "Tile overlap halo in vertices (default: 32)")
         ("threads", po::value<int>(&threads)->default_value(0),
@@ -202,7 +206,9 @@ int main(int argc, char* argv[])
         std::cout << "Volume: " << volume_path << " level " << level_idx << " (volume base level "
                   << volume_base_level << ", dtype " << source.meta.dtype << ")\n";
 
-        const vc::snap::SnapReport report = vc::snap::snapSurface(surface, source, working, options);
+        const auto report = stream_tiles
+            ? vc::snap::snapSurfaceStreamed(surface, source, working, options)
+            : vc::snap::snapSurface(surface, source, working, options);
 
         std::cout << std::fixed << std::setprecision(4)
                   << "vc_snap_surface (" << vc::snap::snapModeName(options.mode)
@@ -245,6 +251,10 @@ int main(int argc, char* argv[])
             j["signal_sigma"] = options.signal_sigma;
             j["subvoxel"] = options.subvoxel;
             j["tile_size"] = options.tile_size;
+            if (stream_tiles) {
+                j["stream_tiles_requested"] = true;
+                j["stream_tiles_active"] = report.valid_vertices > std::size_t(tile_size) * tile_size;
+            }
 
             std::ofstream ofs(rp);
             if (!ofs) {

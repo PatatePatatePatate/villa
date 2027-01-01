@@ -120,4 +120,24 @@ struct ConsistentNormalField {
     const cv::Mat_<uint8_t>* pinned_mask = nullptr,
     cv::Mat_<float>* shifts_out = nullptr);
 
+// Same prediction algorithm as snapSurface with a smaller working set on tiled inputs.
+// Requires graph cut and a positive tile_size. The reader must be stable across
+// repeated reads of overlaps. Small or sparse inputs (at most tile_size * tile_size
+// valid vertices) keep their single graph. Very sparse ones sample only valid points.
+// This is still an approximate tiled solve. Full-surface geometry and metrics stay resident.
+[[nodiscard]] SnapReport snapSurfaceStreamed(
+    QuadSurface& surface,
+    const vcr::zarr::OpenedArray& volume_level,
+    const vcr::zarr::LevelPlacement& working_placement = {},
+    const SnapOptions& options = {},
+    const cv::Mat_<uint8_t>* pinned_mask = nullptr,
+    cv::Mat_<float>* shifts_out = nullptr);
+
+[[nodiscard]] SnapReport snapSurfaceStreamed(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options = {},
+    const cv::Mat_<uint8_t>* pinned_mask = nullptr,
+    cv::Mat_<float>* shifts_out = nullptr);
+
 }  // namespace vc::snap

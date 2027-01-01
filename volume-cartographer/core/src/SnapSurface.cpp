@@ -257,6 +257,12 @@ struct SubgridResult {
 struct CostWindow {
     const float* data;
     int stride;
+    bool packed = false;  // Rows for valid vertices only, in solver ID order.
+
+    std::size_t index(int r, int c, int32_t id) const
+    {
+        return packed ? std::size_t(id) : std::size_t(r) * stride + c;
+    }
 };
 
 SubgridResult solveSubgridExact(
@@ -285,7 +291,9 @@ SubgridResult solveSubgridExact(
 
     std::vector<int32_t> vid(static_cast<std::size_t>(sh) * static_cast<std::size_t>(sw), -1);
     std::vector<std::pair<int, int>> id_to_rc;
-    id_to_rc.reserve(static_cast<std::size_t>(sh) * static_cast<std::size_t>(sw));
+    if (!window.packed) {
+        id_to_rc.reserve(static_cast<std::size_t>(sh) * static_cast<std::size_t>(sw));
+    }
     const std::size_t max_vertices = (std::numeric_limits<int32_t>::max() - 2) / num_layers;
 
     for (int lr = 0; lr < sh; ++lr) {
@@ -317,7 +325,7 @@ SubgridResult solveSubgridExact(
     if (num_layers == 1) {
         for (int32_t id = 0; id < num_valid; ++id) {
             const auto [lr, lc] = id_to_rc[static_cast<std::size_t>(id)];
-            scaleCost(window.data[static_cast<std::size_t>(lr) * window.stride + lc]);
+            scaleCost(window.data[window.index(lr, lc, id)]);
             res.layers[static_cast<std::size_t>(lr) * sw + lc] = 0;
         }
         return res;
@@ -338,7 +346,7 @@ SubgridResult solveSubgridExact(
 #ifdef VC_SNAP_COMPACT_CUT
     // Keep sparse windows on the adjacency-list implementation. The
     // compact representation stores one column for every grid position.
-    if (vid.size() <= std::size_t(std::numeric_limits<int32_t>::max()) &&
+    if (!window.packed && vid.size() <= std::size_t(std::numeric_limits<int32_t>::max()) &&
         vid.size() <= 8 * std::size_t(num_valid)) {
         const auto start = std::size_t(r0) * full_width + c0;
         std::vector<int> parts(sw);
@@ -396,7 +404,7 @@ SubgridResult solveSubgridExact(
         }
 
         // Telescoping unary weights: c(v, k) = E(v, k) - E(v, k - 1) for k >= 1.
-        const float* costs = window.data + (static_cast<std::size_t>(lr) * window.stride + lc) * K;
+        const float* costs = window.data + window.index(lr, lc, id) * K;
         int32_t prev_cost = scaleCost(costs[0]);
         for (int32_t k = 1; k < K; ++k) {
             const int32_t cur_cost = scaleCost(costs[k]);
@@ -655,7 +663,8 @@ void solveTiles(
     const int32_t* pinned_layer,
     const std::vector<std::pair<int, int>>& component_ranges,
     std::vector<int32_t>& result,
-    Solve solve)
+    Solve solve,
+    std::vector<int32_t>* before_repair = nullptr)
 {
     // Tiled solve with deterministic seam pinning and overlap halo.
     const int overlap = std::max(0, options.tile_overlap);
@@ -724,6 +733,9 @@ void solveTiles(
     });
 
     if (had_unpinned_fallback) {
+        if (before_repair) {
+            *before_repair = result;
+        }
         enforceLipschitz(result, height, width, num_layers, options.max_step_delta, pinned_layer,
                          component_ranges);
     }
@@ -1059,24 +1071,15 @@ vcr::zarr::LevelPlacement surfaceFramePlacement(int volume_base_level)
     return placement;
 }
 
-SnapReport snapSurface(
-    QuadSurface& surface,
-    const vcr::zarr::OpenedArray& volume_level,
-    const vcr::zarr::LevelPlacement& working_placement,
-    const SnapOptions& options,
-    const cv::Mat_<uint8_t>* pinned_mask,
-    cv::Mat_<float>* shifts_out)
-{
-    const vcr::grid::Level level = vcr::zarr::gridLevel(volume_level, working_placement);
-    return snapSurface(surface, level, options, pinned_mask, shifts_out);
-}
+namespace {
 
-SnapReport snapSurface(
+SnapReport snapSurfaceImpl(
     QuadSurface& surface,
     const vcr::grid::Level& level,
     const SnapOptions& options,
     const cv::Mat_<uint8_t>* pinned_mask,
-    cv::Mat_<float>* shifts_out)
+    cv::Mat_<float>* shifts_out,
+    bool stream_tiles)
 {
     const auto t_start = std::chrono::steady_clock::now();
 
@@ -1089,6 +1092,10 @@ SnapReport snapSurface(
     if (options.max_step_delta < 0) {
         throw std::invalid_argument("max_step_delta must be >= 0");
     }
+    if (stream_tiles &&
+        (options.mode != SnapMode::Prediction || options.tile_size <= 0 || options.greedy_baseline)) {
+        throw std::invalid_argument("Streaming needs prediction mode, a positive tile size and graph cut");
+    }
     if (level.array == nullptr) {
         throw std::invalid_argument("volume level array is null");
     }
@@ -1099,22 +1106,23 @@ SnapReport snapSurface(
     const std::size_t total_px = static_cast<std::size_t>(H) * static_cast<std::size_t>(W);
 
     cv::Mat_<float> shifts(H, W, 0.0f);
-    if (shifts_out != nullptr) {
-        *shifts_out = shifts;
-    }
-
     SnapReport report;
-    if (H == 0 || W == 0) {
+    auto finish = [&]() {
+        if (shifts_out != nullptr) {
+            *shifts_out = shifts;
+        }
         report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
         return report;
+    };
+    if (H == 0 || W == 0) {
+        return finish();
     }
 
     const ConsistentNormalField nf = computeConsistentNormals(surface);
     const uint8_t* valid_mask = nf.valid.ptr();
     report.valid_vertices = cv::countNonZero(nf.valid);
     if (report.valid_vertices == 0) {
-        report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-        return report;
+        return finish();
     }
 
     const int half_steps = (options.search_radius > 0.0f)
@@ -1140,7 +1148,33 @@ SnapReport snapSurface(
     req.offsets = offsets;
     req.pixels = valid_mask;
 
-    const vcr::grid::Result sampled = vcr::grid::sample(grid_pts, req);
+    // A small or sparse surface may use the global solver even with a
+    // positive tile size. Respect that choice and the original tie rule.
+    const bool stream = stream_tiles && !usesWholeGrid(H, W, report.valid_vertices, options.tile_size);
+    // Very sparse global windows already use the adjacency-list solver.
+    // Pack their rays in exactly its row-major ID order. A sparse bounding
+    // rectangle must not force allocation of profiles for millions of holes.
+    const bool packed = stream_tiles && !stream && total_px > 8 * report.valid_vertices;
+    vcr::grid::Result sampled;
+    if (packed) {
+        const int count = static_cast<int>(report.valid_vertices);
+        cv::Mat_<cv::Vec3f> xyz(1, count), normals(1, count);
+        int next = 0;
+        for (int r = 0; r < H; ++r) {
+            for (int c = 0; c < W; ++c) {
+                if (nf.valid(r, c)) {
+                    xyz(0, next) = snapped(r, c);
+                    normals(0, next++) = nf.normals(r, c);
+                }
+            }
+        }
+        const vcr::grid::Points points{xyz.ptr<float>(), normals.ptr<float>(), count, 1};
+        auto request = req;
+        request.pixels = nullptr;
+        sampled = vcr::grid::sample(points, request);
+    } else if (!stream) {
+        sampled = vcr::grid::sample(grid_pts, req);
+    }
 
     std::vector<double> kernel{1.0};
     if (options.signal_sigma > 0.0f) {
@@ -1186,7 +1220,7 @@ SnapReport snapSurface(
         out.scores.resize(area * K);
         std::vector<float> sig_row(K);
         for (std::size_t idx = 0; idx < area; ++idx) {
-            if (mask[idx] == 0) {
+            if (mask && mask[idx] == 0) {
                 continue;
             }
             float* cost_row = out.unary.data() + idx * static_cast<std::size_t>(K);
@@ -1224,7 +1258,6 @@ SnapReport snapSurface(
         }
         return out;
     };
-    auto profiles = prepare(sampled, valid_mask);
 
     std::vector<int32_t> pinned_layers;
     const int32_t* pinned_ptr = nullptr;
@@ -1268,11 +1301,102 @@ SnapReport snapSurface(
     solve_opts.tile_overlap = options.tile_overlap;
     solve_opts.greedy_baseline = options.greedy_baseline;
 
-    const std::vector<int32_t> best_layers = solveOptimalSurfaceGrid(
-        H, W, K, profiles.unary.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
+    std::vector<int32_t> best_layers;
+    Profiles profiles;
+    std::vector<float> before_signal;
+    if (packed) {
+        profiles = prepare(sampled, nullptr);
+        auto sub = solveSubgridExact(
+            W, K, CostWindow{profiles.unary.data(), 0, true}, valid_mask, 0, H, 0, W,
+            options.max_step_delta, options.smooth_weight, pinned_ptr, nullptr, surface.components());
+        best_layers = std::move(sub.layers);
+    } else if (!stream) {
+        profiles = prepare(sampled, valid_mask);
+        best_layers = solveOptimalSurfaceGrid(
+            H, W, K, profiles.unary.data(), valid_mask, solve_opts, pinned_ptr, surface.components());
+    } else {
+        struct Batch {
+            vcr::grid::Result samples;
+            Profiles profiles;
+        };
+        // Clone the original points and globally oriented normals. Computing
+        // new normals on a tile would change the rays at every tile edge.
+        auto read = [&](Tile area) {
+            const cv::Rect rect(area.c0, area.r0, area.c1 - area.c0, area.r1 - area.r0);
+            const auto xyz = snapped(rect).clone();
+            const auto normals = nf.normals(rect).clone();
+            const auto valid = nf.valid(rect).clone();
+            const vcr::grid::Points points{xyz.ptr<float>(), normals.ptr<float>(),
+                                           rect.width, rect.height};
+            auto request = req;
+            request.pixels = valid.ptr();
+            Batch batch;
+            batch.samples = vcr::grid::sample(points, request);
+            batch.profiles = prepare(batch.samples, request.pixels);
+            return batch;
+        };
+        best_layers.assign(total_px, -1);
+        before_signal.resize(total_px);
+        auto solve = [&](Tile core, Tile area, const std::vector<int32_t>* seam_pins) {
+            const int stride = area.c1 - area.c0;
+            const auto batch = read(area);
+            auto sub = solveSubgridExact(
+                W, K, CostWindow{batch.profiles.unary.data(), stride}, valid_mask,
+                area.r0, area.r1, area.c0, area.c1, options.max_step_delta, options.smooth_weight,
+                pinned_ptr, seam_pins, surface.components());
+            if (sub.flow == kInfCap) {
+                return sub;
+            }
+            // Keep only the center signal and the selected subvoxel shift.
+            // Overlapping lookahead values never overwrite an earlier core.
+            for (int r = core.r0; r < core.r1; ++r) {
+                for (int c = core.c0; c < core.c1; ++c) {
+                    const auto i = std::size_t(r) * W + c;
+                    if (!valid_mask[i]) {
+                        continue;
+                    }
+                    const auto t = std::size_t(r - area.r0) * stride + (c - area.c0);
+                    before_signal[i] = signal(batch.samples, t, k0);
+                    if (options.subvoxel) {
+                        shifts(r, c) = shiftAt(batch.profiles.scores.data() + t * K, sub.layers[t], i);
+                    }
+                }
+            }
+            return sub;
+        };
+        std::vector<int32_t> before_repair;
+        solveTiles(H, W, K, valid_mask, solve_opts, pinned_ptr, surface.components(), best_layers, solve,
+                   options.subvoxel ? &before_repair : nullptr);
+        // An infeasible seam can force a final global repair, including
+        // changes to earlier tiles. Refresh only tiles whose labels moved.
+        if (!before_repair.empty()) {
+            forEachTile(H, W, options.tile_size, [&](Tile core) {
+                bool changed = false;
+                for (int r = core.r0; r < core.r1 && !changed; ++r) {
+                    const auto i = std::size_t(r) * W + core.c0;
+                    changed = !std::equal(best_layers.data() + i, best_layers.data() + i + (core.c1 - core.c0),
+                                          before_repair.data() + i);
+                }
+                if (!changed) {
+                    return;
+                }
+                const auto batch = read(core);
+                for (int r = core.r0; r < core.r1; ++r) {
+                    for (int c = core.c0; c < core.c1; ++c) {
+                        const auto i = std::size_t(r) * W + c;
+                        if (valid_mask[i] && best_layers[i] != before_repair[i]) {
+                            const auto t = std::size_t(r - core.r0) * (core.c1 - core.c0) + (c - core.c0);
+                            shifts(r, c) = shiftAt(batch.profiles.scores.data() + t * K, best_layers[i], i);
+                        }
+                    }
+                }
+            });
+        }
+    }
 
     std::vector<float> abs_shifts;
     abs_shifts.reserve(report.valid_vertices);
+    std::size_t next_profile = 0;
 
     for (int r = 0; r < H; ++r) {
         for (int c = 0; c < W; ++c) {
@@ -1280,13 +1404,14 @@ SnapReport snapSurface(
             if (valid_mask[idx] == 0) {
                 continue;
             }
+            const auto profile = packed ? next_profile++ : idx;
             const int32_t k_star = best_layers[idx];
             if (k_star < 0 || k_star >= K) {
                 continue;
             }
-            const float* score_row = profiles.scores.data() + idx * static_cast<std::size_t>(K);
-
-            const float t_star = shiftAt(score_row, k_star, idx);
+            const float t_star = stream
+                ? (options.subvoxel ? shifts(r, c) : offsets[k_star])
+                : shiftAt(profiles.scores.data() + profile * K, k_star, idx);
 
             snapped(r, c) += t_star * nf.normals(r, c);
             if (!vc::geometry::validSurfacePoint(snapped(r, c))) {
@@ -1309,13 +1434,15 @@ SnapReport snapSurface(
     std::size_t before_on_sheet = 0;
     std::size_t after_on_sheet = 0;
     const auto& comps = surface.components();
+    next_profile = 0;
     for (int r = 0; r < H; ++r) {
         for (int c = 0; c < W; ++c) {
             const std::size_t idx = static_cast<std::size_t>(r) * W + c;
             if (!valid_mask[idx]) {
                 continue;
             }
-            const float s_before = signal(sampled, idx, k0);
+            const auto profile = packed ? next_profile++ : idx;
+            const float s_before = stream ? before_signal[idx] : signal(sampled, profile, k0);
             const float s_after = signal(after, idx, after.layers / 2);
             sum_before_sig += s_before;
             sum_after_sig += s_after;
@@ -1369,8 +1496,53 @@ SnapReport snapSurface(
 
     snapped.copyTo(*pts);
     surface.invalidateCache();
-    report.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    return report;
+    return finish();
+}
+
+}  // namespace
+
+SnapReport snapSurface(
+    QuadSurface& surface,
+    const vcr::zarr::OpenedArray& volume_level,
+    const vcr::zarr::LevelPlacement& working_placement,
+    const SnapOptions& options,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    const auto level = vcr::zarr::gridLevel(volume_level, working_placement);
+    return snapSurfaceImpl(surface, level, options, pinned_mask, shifts_out, false);
+}
+
+SnapReport snapSurface(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    return snapSurfaceImpl(surface, level, options, pinned_mask, shifts_out, false);
+}
+
+SnapReport snapSurfaceStreamed(
+    QuadSurface& surface,
+    const vcr::zarr::OpenedArray& volume_level,
+    const vcr::zarr::LevelPlacement& working_placement,
+    const SnapOptions& options,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    const auto level = vcr::zarr::gridLevel(volume_level, working_placement);
+    return snapSurfaceImpl(surface, level, options, pinned_mask, shifts_out, true);
+}
+
+SnapReport snapSurfaceStreamed(
+    QuadSurface& surface,
+    const vcr::grid::Level& level,
+    const SnapOptions& options,
+    const cv::Mat_<uint8_t>* pinned_mask,
+    cv::Mat_<float>* shifts_out)
+{
+    return snapSurfaceImpl(surface, level, options, pinned_mask, shifts_out, true);
 }
 
 }  // namespace vc::snap

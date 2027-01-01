@@ -1125,3 +1125,196 @@ TEST_CASE("Zero-step ties can require the full chart")
     CHECK(s.erasePin(0, 64).changed == width);
     CHECK(s.labels() == s.baseLabels());
 }
+
+
+namespace {
+
+void checkSnapMatrixBytes(const cv::Mat& a, const cv::Mat& b)
+{
+    REQUIRE(a.type() == b.type());
+    REQUIRE(a.rows == b.rows);
+    REQUIRE(a.cols == b.cols);
+    for (int r = 0; r < a.rows; ++r) {
+        CAPTURE(r);
+        CHECK(std::equal(a.ptr(r), a.ptr(r) + a.cols * a.elemSize(), b.ptr(r)));
+    }
+}
+
+SnapReport comparePredictionTiles(
+    const cv::Mat_<cv::Vec3f>& points,
+    const vcr::zarr::OpenedArray& volume,
+    const cv::Mat_<uint8_t>& pins,
+    SnapOptions options,
+    const std::vector<std::pair<int, int>>& components = {})
+{
+    QuadSurface reference(points.clone(), cv::Vec2f(1.0f, 1.0f));
+    QuadSurface streamed(points.clone(), cv::Vec2f(1.0f, 1.0f));
+    reference.setComponents(components);
+    streamed.setComponents(components);
+    cv::Mat_<float> expected, actual;
+    auto a = snapSurface(reference, volume, {}, options, &pins, &expected);
+    auto b = snapSurfaceStreamed(streamed, volume, {}, options, &pins, &actual);
+    a.elapsed_seconds = b.elapsed_seconds = 0.0;
+    CHECK(nlohmann::json::to_cbor(a.toJson()) == nlohmann::json::to_cbor(b.toJson()));
+    checkSnapMatrixBytes(expected, actual);
+    checkSnapMatrixBytes(*reference.rawPointsPtr(), *streamed.rawPointsPtr());
+    for (int r = 0; r < points.rows; ++r) {
+        for (int c = 0; c < points.cols; ++c) {
+            if (!pins(r, c) && points(r, c)[2] > 0.0f)
+                continue;
+            CHECK(actual(r, c) == 0.0f);
+            for (int i = 0; i < 3; ++i)
+                CHECK((*streamed.rawPointsPtr())(r, c)[i] == points(r, c)[i]);
+        }
+    }
+    return b;
+}
+
+}  // namespace
+
+TEST_CASE("Streamed prediction preserves split columns, holes, pins and partial edge tiles")
+{
+    TempDir tmp("stream_tiles");
+    constexpr int Z = 24, Y = 18, X = 24, H = 11, W = 17;
+    std::vector<uint8_t> data(Z * Y * X);
+    for (int z = 0; z < Z; ++z) {
+        for (int y = 0; y < Y; ++y) {
+            for (int x = 0; x < X; ++x) {
+                const double d = z - (x < 10 ? 9.35 : 14.15) - 0.07 * (y % 4);
+                data[(z * Y + y) * X + x] = static_cast<uint8_t>(std::lround(250 * std::exp(-0.5 * d * d)));
+            }
+        }
+    }
+    auto volume = createSyntheticZarr(tmp.path / "ridge.zarr", Z, Y, X, data);
+    auto surface = makeFlatSurface(H, W, 12.25f, 2.25f, 2.5f);
+    auto& p = *surface.rawPointsPtr();
+    for (int r = 0; r < H; ++r)
+        for (int c = 0; c < W; ++c)
+            p(r, c)[2] += 0.03f * r + 0.04f * c;
+    p(3, 4) = p(4, 5) = p(10, 14) = cv::Vec3f(-1, -1, -1);
+
+    // Noncontiguous input mask. One pin is on a hole and another is on the final 3-by-1 tile.
+    cv::Mat_<uint8_t> storage(H, W + 2, uint8_t(0));
+    cv::Mat_<uint8_t> pins = storage.colRange(1, W + 1);
+    pins(0, 0) = pins(3, 4) = pins(4, 11) = pins(H - 1, W - 1) = 1;
+    SnapOptions opts;
+    opts.tile_size = 4;
+    opts.tile_overlap = 2;
+    opts.search_radius = 4.5f;
+    opts.step = 0.75f;
+    for (int order : {0, 1}) {
+        for (bool refine : {false, true}) {
+            CAPTURE(order);
+            CAPTURE(refine);
+            opts.sample_order = order;
+            opts.subvoxel = refine;
+            const auto report = comparePredictionTiles(p, volume, pins, opts, {{0, 8}, {8, W}});
+            CHECK(report.max_abs_shift_voxels > 0.0);
+            CHECK(report.valid_vertices == H * W - 3);
+        }
+    }
+    opts.search_radius = 0.0f;
+    CHECK(comparePredictionTiles(p, volume, pins, opts).max_abs_shift_voxels == 0.0);
+    opts.search_radius = 4.5f;
+    opts.tile_size = 32;
+    CHECK(comparePredictionTiles(p, volume, pins, opts).max_abs_shift_voxels > 0.0);
+    opts.tile_size = 2;
+    cv::Mat_<cv::Vec3f> sparse(H, W, cv::Vec3f(-1, -1, -1));
+    for (int r = 6; r < 8; ++r)
+        for (int c = 5; c < 7; ++c)
+            sparse(r, c) = p(r, c);
+    pins(6, 6) = 1;
+    CHECK(comparePredictionTiles(sparse, volume, pins, opts).valid_vertices == 4);
+    opts.search_radius = 0.0f;
+    CHECK(comparePredictionTiles(sparse, volume, pins, opts).valid_vertices == 4);
+    opts.search_radius = 4.5f;
+    // Cross the valid-count threshold, leaving entire tiles empty even with a halo.
+    sparse(6, 7) = p(6, 7);
+    sparse(7, 7) = p(7, 7);
+    CHECK(comparePredictionTiles(sparse, volume, pins, opts).valid_vertices == 6);
+}
+
+TEST_CASE("Streamed prediction refines the repaired layer after a late seam conflict")
+{
+    TempDir tmp("stream_repair");
+    constexpr int N = 16, H = 5, W = 10;
+    std::vector<uint8_t> data(N * N * N);
+    for (int i = 0; i < N * N; ++i) {
+        data[9 * N * N + i] = 90;
+        data[10 * N * N + i] = 200;
+        data[11 * N * N + i] = 130;
+        data[13 * N * N + i] = 255;
+    }
+    auto volume = createSyntheticZarr(tmp.path / "peaks.zarr", N, N, N, data);
+    auto surface = makeFlatSurface(H, W, 10.0f, 2.0f, 2.0f);
+    cv::Mat_<uint8_t> pins(H, W, uint8_t(0));
+    pins(H - 1, W - 1) = 1;
+    SnapOptions opts;
+    opts.tile_size = 2;
+    opts.tile_overlap = 0;
+    opts.max_step_delta = 0;
+    opts.search_radius = 4.0f;
+    opts.signal_sigma = opts.anchor_weight = 0.0f;
+    // The early tiles prefer Z=13. The final pin forces Z=10, where the peak is asymmetric.
+    const auto report = comparePredictionTiles(*surface.rawPointsPtr(), volume, pins, opts);
+    CHECK(report.max_neighbor_step_layers == 0);
+    CHECK(report.max_abs_shift_voxels == doctest::Approx(1.0 / 9.0));
+}
+
+TEST_CASE("Streamed prediction leaves earlier tiles untouched when a late vertex is invalid")
+{
+    TempDir tmp("stream_atomic");
+    constexpr int N = 16;
+    std::vector<uint8_t> data(N * N * N);
+    for (int y = 0; y < N; ++y)
+        for (int x = 0; x < N; ++x)
+            data[((x < 10 ? 8 : 4) * N + y) * N + x] = 255;
+    auto volume = createSyntheticZarr(tmp.path / "edge.zarr", N, N, N, data);
+    vcr::zarr::LevelPlacement placement;
+    placement.offset[0] = 4.0;  // Rightmost tile chooses surface Z=0, which cannot be reloaded.
+    SnapOptions opts;
+    opts.tile_size = 4;
+    opts.tile_overlap = 0;
+    opts.search_radius = 3.0f;
+    opts.max_step_delta = 4;
+    opts.signal_sigma = opts.anchor_weight = opts.smooth_weight = 0.0f;
+    opts.subvoxel = false;
+    for (bool stream : {false, true}) {
+        auto surface = makeFlatSurface(5, 10, 3.0f, 2.0f, 2.0f);
+        const auto initial = surface.rawPointsPtr()->clone();
+        cv::Mat_<float> shifts(1, 1, 17.0f);
+        if (stream) {
+            CHECK_THROWS_AS(snapSurfaceStreamed(surface, volume, placement, opts, nullptr, &shifts), std::runtime_error);
+        } else {
+            CHECK_THROWS_AS(snapSurface(surface, volume, placement, opts, nullptr, &shifts), std::runtime_error);
+        }
+        REQUIRE(shifts.rows == 1);
+        REQUIRE(shifts.cols == 1);
+        CHECK(shifts(0, 0) == 17.0f);
+        checkSnapMatrixBytes(initial, *surface.rawPointsPtr());
+    }
+}
+
+TEST_CASE("Streamed prediction validates the solve mode before reading or editing a surface")
+{
+    TempDir tmp("stream_options");
+    constexpr int N = 16;
+    auto volume = createSyntheticZarr(tmp.path / "test.zarr", N, N, N, std::vector<uint8_t>(N * N * N));
+    const auto level = vcr::zarr::gridLevel(volume, {});
+    auto surface = makeFlatSurface(6, 6, 7.0f, 2.0f, 2.0f);
+    const auto initial = surface.rawPointsPtr()->clone();
+    SnapOptions opts;
+    opts.tile_size = 0;
+    CHECK_THROWS_AS(snapSurfaceStreamed(surface, level, opts), std::invalid_argument);
+    opts.tile_size = 2;
+    opts.greedy_baseline = true;
+    CHECK_THROWS_AS(snapSurfaceStreamed(surface, level, opts), std::invalid_argument);
+    opts.greedy_baseline = false;
+    for (const auto mode : {SnapMode::CtPeak, SnapMode::CtRecto}) {
+        opts.mode = mode;
+        CHECK_THROWS_AS(snapSurfaceStreamed(surface, level, opts), std::invalid_argument);
+    }
+    checkSnapMatrixBytes(initial, *surface.rawPointsPtr());
+    opts.mode = SnapMode::Prediction;
+    CHECK(snapSurfaceStreamed(surface, level, opts).valid_vertices == 36);
+}
