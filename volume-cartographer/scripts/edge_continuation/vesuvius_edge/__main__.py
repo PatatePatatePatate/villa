@@ -15,10 +15,22 @@ def main():
     parser.add_argument("--growth-report", required=True, help="vc_extend_edge --report file")
     parser.add_argument("--output", required=True, help="new, separate .tifxyz directory")
     parser.add_argument("--rescue", action="store_true", help="try the exploratory fold repair")
+    parser.add_argument("--model", help="optional local calibration JSON from fit_local.py")
+    parser.add_argument("--field-id", help="same prediction model and version used in training")
+    parser.add_argument(
+        "--pitch-um", type=float, help="original isotropic voxel pitch in micrometers"
+    )
     try:
         info = run(**vars(parser.parse_args()))
     except (ValueError, TypeError, OSError, ArithmeticError, RuntimeError) as error:
         parser.exit(2, f"Preview refused. {error}\n")
+    if "calibration" in info:
+        policy = info["calibration"]
+        print(
+            "Calibration applied."
+            if policy["step"]
+            else f"Kept the original preview. {policy['reason']}."
+        )
     if info["unsupported_panel_rows"]:
         print(
             "No contour support in 24-row panels starting at growth-order rows "

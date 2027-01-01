@@ -45,7 +45,7 @@ def grid(path):
     return np.stack([tifffile.imread(path / (a + ".tif")) for a in "xyz"], axis=-1)
 
 
-def native_fixture(root, edge, kind):
+def native_fixture(root, edge, kind, response=probability):
     src = root / "start.tifxyz"
     src.mkdir()
     for i, a in enumerate("xyz"):
@@ -79,7 +79,7 @@ def native_fixture(root, edge, kind):
         z, y, x = np.ogrid[tuple(slice(i * n, (i + 1) * n) for i in idx)]
         path = level.joinpath(*map(str, idx))
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.rint(probability(x, y, z, kind) * 255).astype("u1").tofile(path)
+        np.rint(response(x, y, z, kind) * 255).astype("u1").tofile(path)
     return src, zarr
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from .preview import PreviewRefused, digest, refine, require, sample_brick
+from .preview import MissingSupport, PreviewRefused, digest, refine, require, sample_brick
 
 
 def _bytes(path, limit):
@@ -81,6 +81,9 @@ class LocalM7:
         name = self.sep.join(map(str, index))
         path = self.base / name
         require(path.resolve().is_relative_to(self.base), "block outside the volume")
+        if not os.path.lexists(path):
+            require(name not in self.seen, "source block disappeared during read")
+            raise MissingSupport(f"missing or unsupported file {path.name}")
         raw = _bytes(path, self.size + 65536)
         h = hashlib.sha256(raw).hexdigest()
         require(self.seen.setdefault(name, h) == h, "source block changed during read")
@@ -98,10 +101,9 @@ class LocalM7:
         return block
 
     def brick(self, low, high):
-        require(
-            (low >= 0).all() and (high <= self.shape).all() and (high > low).all(),
-            "requested region touches the outside of the volume",
-        )
+        require((high > low).all(), "invalid sampling box")
+        if not ((low >= 0).all() and (high <= self.shape).all()):
+            raise MissingSupport("requested region touches the outside of the volume")
         low = low[::-1]
         high = high[::-1]
         require(math.prod(map(int, high - low)) <= 100_000_000, "oversized sampling box")
@@ -277,8 +279,26 @@ def _publish(folder, xyz, scale, report):
             raise
 
 
-def run(edge, projection, volume, growth_report, output, *, rescue=False):
+def run(
+    edge,
+    projection,
+    volume,
+    growth_report,
+    output,
+    *,
+    rescue=False,
+    model=None,
+    field_id=None,
+    pitch_um=None,
+):
     """Refine the newly saved strip and write a separate, review-only copy."""
+    if model is not None:
+        from .calibration import Model
+
+        model = Model.load(Path(model))
+        model.check(field_id, pitch_um)
+    else:
+        require(field_id is None and pitch_um is None, "profile metadata requires --model")
     paths = {
         k: Path(v).resolve(strict=True)
         for k, v in (("input", edge), ("output", projection), ("normals_volume", volume))
@@ -326,6 +346,20 @@ def run(edge, projection, volume, growth_report, output, *, rescue=False):
     m7 = LocalM7(paths["normals_volume"])
     require((grown < m7.shape).all(), "coordinates exceed the volume")
     q, info = refine(original[:, -5:], after[:, w:], m7.shape, m7, rescue=rescue)
+    if model is not None:
+        from .calibration import _adjust
+
+        q, info = _adjust(
+            original[:, -5:],
+            after[:, w:],
+            m7.shape,
+            m7,
+            q,
+            info,
+            model,
+            field_id=field_id,
+            pitch_um=pitch_um,
+        )
     result = grown.copy()
     orient(result, side)[:, w:] = q
     require(orient(result, side)[:, :w].tobytes() == original.tobytes(), "changed known surface")

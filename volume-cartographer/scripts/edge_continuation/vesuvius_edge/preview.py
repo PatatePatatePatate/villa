@@ -16,6 +16,10 @@ class PreviewRefused(ValueError):
     """The input, context or final proposal did not pass the preview guards."""
 
 
+class MissingSupport(PreviewRefused):
+    """A sample needs unavailable coverage. Data integrity failures are separate."""
+
+
 def require(ok, message):
     if not ok:
         raise PreviewRefused(message)
@@ -164,6 +168,11 @@ def refine(edge, projected, shape_xyz, sampler: Callable, *, rescue=False):
     if not rescued:
         require(displacement.max() <= 24.0, "unexpected displacement")
     proof = _combined_safety(edge, projected, candidate, shape, rescued)
+    return _describe(edge, projected, candidate, records, rescued, proof, displacement)
+
+
+def _describe(edge, projected, candidate, records, rescued, proof, displacement):
+    """Measure the final saved positions, including any optional second pass."""
     pitch = float(np.median(np.linalg.norm(np.diff(edge.astype(float), axis=1), axis=2)))
     span = 20.0 * pitch
     worst = np.unravel_index(displacement.argmax(), displacement.shape)
@@ -223,18 +232,16 @@ def sample_brick(positions, lo, cube, mask=None):
     lo = np.asarray(lo)
     require(cube.ndim == 3 and cube.dtype == np.uint8 and lo.shape == (3,), "invalid brick")
     local = positions - lo
-    require(
-        np.isfinite(local).all()
-        and (local >= 0).all()
-        and (local < np.array(cube.shape[::-1]) - 1).all(),
-        "incomplete sampling region",
-    )
+    require(np.isfinite(local).all(), "non-finite sample position")
+    if not ((local >= 0).all() and (local < np.array(cube.shape[::-1]) - 1).all()):
+        raise MissingSupport("incomplete sampling region")
     indices = np.moveaxis(local[..., ::-1], -1, 0)
     if mask is not None:
         require(mask.shape == cube.shape, "mask shape mismatch")
         if not mask.all():
             i, j, k = np.floor(indices).astype(np.int64)
             for a, b, c in np.ndindex(2, 2, 2):
-                require(mask[i + a, j + b, k + c].all(), "incomplete sampling support")
+                if not mask[i + a, j + b, k + c].all():
+                    raise MissingSupport("incomplete sampling support")
     values = map_coordinates(cube, indices, order=1, mode="constant", cval=np.nan, output="d")
     return np.asarray(values / 255.0, dtype="<f4")
